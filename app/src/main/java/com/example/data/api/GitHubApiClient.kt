@@ -1,5 +1,6 @@
 package com.example.data.api
 
+import com.example.data.api.model.GitHubRepoDto
 import com.example.data.api.model.PStoreManifestDto
 import com.example.model.ReleaseInfo
 import com.example.model.ReleaseStatus
@@ -37,6 +38,34 @@ class GitHubApiClient(
         defaultBranch: String,
         token: String? = null
     ): PStoreManifestDto? = service.fetchPStoreManifest(owner, repo, defaultBranch, token)
+
+    suspend fun fetchRepoDetails(
+        owner: String,
+        repo: String,
+        token: String? = null
+    ): GitHubRepoDto? = service.fetchRepoDetails(owner, repo, token)
+
+    suspend fun fetchRepoDefaultBranch(
+        owner: String,
+        repo: String,
+        token: String? = null
+    ): String? = service.fetchRepoDefaultBranch(owner, repo, token)
+
+    suspend fun fetchFDroidGitHubRepo(packageName: String): FDroidLookupResult =
+        service.fetchFDroidGitHubRepo(packageName)
+
+    suspend fun searchRepositories(
+        query: String,
+        perPage: Int = 5,
+        token: String? = null
+    ): SearchReposResult = service.searchRepositories(query, perPage, token)
+
+    suspend fun detectApplicationIdFromGradle(
+        owner: String,
+        repo: String,
+        defaultBranch: String,
+        token: String? = null
+    ): String? = service.detectApplicationIdFromGradle(owner, repo, defaultBranch, token)
 
     suspend fun getLatestRelease(owner: String, repo: String, token: String? = null): ReleaseStatus {
         return service.getLatestRelease(owner, repo, token)

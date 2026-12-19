@@ -81,6 +81,31 @@ fun NewAppBadge(modifier: Modifier = Modifier) {
 }
 
 /**
+ * Small "Manual" pill badge for manually-added apps.
+ */
+@Composable
+fun ManualAppBadge(modifier: Modifier = Modifier) {
+    val colors = PStoreTheme.colors
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = colors.segmentedTrack,
+        border = BorderStroke(0.8.dp, colors.cardBorder),
+        modifier = modifier.testTag("manual_app_badge")
+    ) {
+        Text(
+            text = stringResource(R.string.badge_manual),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 9.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.3.sp
+            ),
+            color = colors.secondaryText,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+        )
+    }
+}
+
+/**
  * Subtle banner displayed when GitHub rate-limit (403) is hit while keeping the cached list visible.
  */
 @Composable
@@ -159,7 +184,8 @@ fun EmptyCatalogCard(modifier: Modifier = Modifier) {
 }
 
 /**
- * Long-press context menu for tiles and rows: Open, Update/Install, Copy app info, Hide from P Store.
+ * Long-press context menu for tiles and rows: Open, Update/Install, Copy app info,
+ * Hide (for GitHub-discovered apps only), and Remove from P Store (for manually-added apps only).
  */
 @Composable
 fun AppContextMenu(
@@ -169,7 +195,8 @@ fun AppContextMenu(
     onOpen: () -> Unit,
     onUpdate: () -> Unit,
     onCopyInfo: () -> Unit,
-    onHide: (() -> Unit)? = null
+    onHide: (() -> Unit)? = null,
+    onRemove: (() -> Unit)? = null
 ) {
     val colors = PStoreTheme.colors
     DropdownMenu(
@@ -177,7 +204,7 @@ fun AppContextMenu(
         onDismissRequest = onDismiss,
         containerColor = colors.card
     ) {
-        if (item.isInstalled && item.packageName.isNotBlank()) {
+        if (item.isInstalled && item.packageName.isNotBlank() && !item.catalogApp.isSelf) {
             DropdownMenuItem(
                 text = {
                     Text(
@@ -200,14 +227,14 @@ fun AppContextMenu(
                 modifier = Modifier.testTag("menu_open_${item.id}")
             )
         }
-        if (item.latestRelease != null) {
+        if (item.latestRelease != null || item.catalogApp.isSelf) {
             DropdownMenuItem(
                 text = {
                     Text(
-                        text = if (item.isInstalled) {
-                            stringResource(R.string.action_update)
-                        } else {
-                            stringResource(R.string.action_install)
+                        text = when {
+                            item.catalogApp.isSelf && !item.updateAvailable -> stringResource(R.string.action_check_updates)
+                            item.isInstalled -> stringResource(R.string.action_update)
+                            else -> stringResource(R.string.action_install)
                         },
                         color = colors.accent
                     )
@@ -248,19 +275,19 @@ fun AppContextMenu(
             },
             modifier = Modifier.testTag("menu_copy_${item.id}")
         )
-        if (!item.catalogApp.isSelf && onHide != null) {
+        if (!item.catalogApp.isManual && !item.catalogApp.isSelf && onHide != null) {
             DropdownMenuItem(
                 text = {
                     Text(
-                        text = stringResource(R.string.action_hide_from_pstore),
-                        color = colors.error
+                        text = stringResource(R.string.action_hide),
+                        color = colors.primaryText
                     )
                 },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Rounded.VisibilityOff,
                         contentDescription = null,
-                        tint = colors.error,
+                        tint = colors.secondaryText,
                         modifier = Modifier.size(18.dp)
                     )
                 },
@@ -269,6 +296,29 @@ fun AppContextMenu(
                     onHide()
                 },
                 modifier = Modifier.testTag("menu_hide_${item.id}")
+            )
+        }
+        if (item.catalogApp.isManual && !item.catalogApp.isSelf && onRemove != null) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = stringResource(R.string.action_remove_from_pstore),
+                        color = colors.error
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = null,
+                        tint = colors.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    onRemove()
+                },
+                modifier = Modifier.testTag("menu_remove_${item.id}")
             )
         }
     }

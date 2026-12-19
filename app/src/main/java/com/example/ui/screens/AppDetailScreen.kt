@@ -26,7 +26,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -54,14 +56,18 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.catalog.PackageNameSource
 import com.example.model.AppActionState
 import com.example.model.AppInstallStatus
 import com.example.model.AppItemUiState
 import com.example.model.AutoUpdateMode
 import com.example.model.ReleaseInfo
 import com.example.ui.components.AppBrandIcon
+import com.example.ui.components.EditPackageNameDialog
 import com.example.ui.components.ErrorActionBox
+import com.example.ui.components.ManualAppBadge
 import com.example.ui.components.NewAppBadge
 import com.example.ui.components.OlderVersionsDialog
 import com.example.ui.dark.extractReleaseError
@@ -84,12 +90,15 @@ fun AppDetailScreen(
     onLoadOlderReleases: () -> Unit,
     onCopyAppInfo: () -> Unit,
     onHideApp: () -> Unit,
+    onRemoveApp: () -> Unit,
+    onUpdatePackageName: (String) -> String?,
     modifier: Modifier = Modifier
 ) {
     BackHandler { onNavigateBack() }
 
     val colors = PStoreTheme.colors
     var showOlderVersions by remember { mutableStateOf(false) }
+    var showEditPackageDialog by remember { mutableStateOf(false) }
 
     if (showOlderVersions) {
         OlderVersionsDialog(
@@ -97,6 +106,14 @@ fun AppDetailScreen(
             onInstallRelease = { release -> onInstallOrUpdate(release) },
             onRetry = onLoadOlderReleases,
             onDismiss = { showOlderVersions = false }
+        )
+    }
+
+    if (showEditPackageDialog && !item.catalogApp.isSelf) {
+        EditPackageNameDialog(
+            currentPackageName = item.packageName,
+            onSave = onUpdatePackageName,
+            onDismiss = { showEditPackageDialog = false }
         )
     }
 
@@ -128,10 +145,10 @@ fun AppDetailScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Top bar: Back button (44dp) + Delete button (44dp for non-self apps)
+            // Top bar: Back button (44dp)
             item(key = "detail_back") {
                 Row(
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.Start,
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -152,28 +169,6 @@ fun AppDetailScreen(
                                 tint = colors.primaryText,
                                 modifier = Modifier.size(20.dp)
                             )
-                        }
-                    }
-
-                    if (!item.catalogApp.isSelf) {
-                        Surface(
-                            onClick = onHideApp,
-                            shape = if (colors.isDark) RoundedCornerShape(14.dp) else CircleShape,
-                            color = colors.card,
-                            border = if (colors.isDark) BorderStroke(1.dp, colors.error.copy(alpha = 0.45f)) else null,
-                            shadowElevation = if (colors.isDark) 0.dp else 2.dp,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .testTag("detail_top_hide_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.VisibilityOff,
-                                    contentDescription = stringResource(R.string.cd_hide_app),
-                                    tint = colors.error,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
                         }
                     }
                 }
@@ -203,6 +198,9 @@ fun AppDetailScreen(
                             style = MaterialTheme.typography.headlineMedium,
                             color = colors.primaryText
                         )
+                        if (item.catalogApp.isManual && !item.catalogApp.isSelf) {
+                            ManualAppBadge()
+                        }
                         if (isNew) {
                             NewAppBadge()
                         }
@@ -241,6 +239,46 @@ fun AppDetailScreen(
             // Primary action row OR active download progress / error
             item(key = "detail_actions") {
                 when (val action = item.actionState) {
+                    is AppActionState.Queued -> {
+                        Surface(
+                            shape = RoundedCornerShape(cardRadius),
+                            color = colors.card,
+                            border = cardBorder,
+                            shadowElevation = cardElevation,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.queue_state_queued, action.position),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                OutlinedButton(
+                                    onClick = onCancelDownload,
+                                    shape = RoundedCornerShape(buttonRadius),
+                                    border = BorderStroke(1.dp, colors.cardBorder),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("detail_cancel_queued")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.action_cancel),
+                                        color = colors.primaryText
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     is AppActionState.Downloading -> {
                         val pct = (action.progress * 100).toInt().coerceIn(0, 100)
                         Surface(
@@ -270,7 +308,7 @@ fun AppDetailScreen(
                                         shape = CircleShape,
                                         color = colors.neutralPillBg,
                                         modifier = Modifier
-                                            .size(44.dp)
+                                            .size(48.dp)
                                             .testTag("detail_cancel_download")
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
@@ -299,6 +337,64 @@ fun AppDetailScreen(
                                     style = MaterialTheme.typography.labelLarge,
                                     color = colors.accent
                                 )
+                            }
+                        }
+                    }
+
+                    is AppActionState.WaitingForInstallConfirmation -> {
+                        Surface(
+                            shape = RoundedCornerShape(cardRadius),
+                            color = colors.card,
+                            border = cardBorder,
+                            shadowElevation = cardElevation,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.padding(16.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.queue_state_waiting_confirmation),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.accent
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Button(
+                                        onClick = { onInstallOrUpdate(null) },
+                                        shape = RoundedCornerShape(buttonRadius),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = colors.accent,
+                                            contentColor = colors.onAccent
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("detail_tap_to_install")
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.action_tap_to_install),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = onCancelDownload,
+                                        shape = RoundedCornerShape(buttonRadius),
+                                        border = BorderStroke(1.dp, colors.cardBorder),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("detail_cancel_confirm")
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.action_cancel),
+                                            color = colors.primaryText
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -358,12 +454,13 @@ fun AppDetailScreen(
                                             stringResource(R.string.action_install)
                                         }
                                     }
+                                    item.catalogApp.isSelf -> stringResource(R.string.action_check_updates)
                                     else -> stringResource(R.string.status_up_to_date)
                                 }
                                 val primaryEnabled = !isChecking && when (item.installStatus) {
                                     AppInstallStatus.UPDATE_AVAILABLE -> item.latestRelease != null
                                     AppInstallStatus.NOT_INSTALLED -> item.latestRelease != null
-                                    AppInstallStatus.UP_TO_DATE -> false
+                                    AppInstallStatus.UP_TO_DATE -> item.catalogApp.isSelf
                                 }
 
                                 Button(
@@ -427,6 +524,22 @@ fun AppDetailScreen(
                                     message = action.message,
                                     isSignatureMismatch = false,
                                     onRetry = { onInstallOrUpdate(null) }
+                                )
+                            } else if (action is AppActionState.InstalledSuccess) {
+                                Text(
+                                    text = stringResource(R.string.queue_state_done),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.success,
+                                    modifier = Modifier.testTag("detail_status_done")
+                                )
+                            } else if (action is AppActionState.Cancelled) {
+                                Text(
+                                    text = stringResource(R.string.queue_state_cancelled),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.secondaryText,
+                                    modifier = Modifier.testTag("detail_status_cancelled")
                                 )
                             } else {
                                 val releaseErr = extractReleaseError(item.releaseStatus)
@@ -521,10 +634,13 @@ fun AppDetailScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        DetailInfoRow(
-                            label = stringResource(R.string.info_package_name),
-                            value = item.packageName.ifBlank { stringResource(R.string.info_package_pending) },
-                            onClick = null
+                        PackageNameInfoRow(
+                            packageName = item.packageName,
+                            source = item.catalogApp.packageNameSource,
+                            isEditable = !item.catalogApp.isSelf,
+                            onClick = if (item.catalogApp.isSelf) null else {
+                                { showEditPackageDialog = true }
+                            }
                         )
                         HorizontalDivider(color = colors.divider, modifier = Modifier.padding(horizontal = 18.dp))
                         DetailInfoRow(
@@ -588,28 +704,52 @@ fun AppDetailScreen(
                                 )
                             }
 
-                            if (!item.catalogApp.isSelf) {
+                            if (!item.catalogApp.isManual && !item.catalogApp.isSelf) {
                                 OutlinedButton(
                                     onClick = onHideApp,
                                     shape = RoundedCornerShape(buttonRadius),
-                                    border = BorderStroke(1.dp, colors.error.copy(alpha = 0.5f)),
+                                    border = BorderStroke(1.dp, colors.cardBorder),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 46.dp)
+                                        .heightIn(min = 48.dp)
                                         .testTag("detail_hide_app_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.VisibilityOff,
                                         contentDescription = stringResource(R.string.cd_hide_app),
+                                        tint = colors.secondaryText,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = stringResource(R.string.action_hide),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.primaryText
+                                    )
+                                }
+                            }
+
+                            if (item.catalogApp.isManual && !item.catalogApp.isSelf) {
+                                OutlinedButton(
+                                    onClick = onRemoveApp,
+                                    shape = RoundedCornerShape(buttonRadius),
+                                    border = BorderStroke(1.dp, colors.error.copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("detail_remove_app_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DeleteOutline,
+                                        contentDescription = stringResource(R.string.action_remove_from_pstore),
                                         tint = colors.error,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = stringResource(R.string.action_hide_from_pstore),
+                                        text = stringResource(R.string.action_remove_from_pstore),
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = colors.error,
-                                        fontWeight = FontWeight.SemiBold
+                                        color = colors.error
                                     )
                                 }
                             }
@@ -670,6 +810,93 @@ private fun DetailInfoRow(
                     tint = colors.accent,
                     modifier = Modifier.size(18.dp)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PackageNameInfoRow(
+    packageName: String,
+    source: PackageNameSource?,
+    isEditable: Boolean,
+    onClick: (() -> Unit)?
+) {
+    val colors = PStoreTheme.colors
+    val displayValue = packageName.ifBlank { stringResource(R.string.info_package_pending) }
+    val sourceLabel = if (packageName.isNotBlank() && isEditable) {
+        when (source ?: PackageNameSource.LEARNED) {
+            PackageNameSource.LEARNED -> stringResource(R.string.package_source_learned)
+            PackageNameSource.P_STORE_JSON -> stringResource(R.string.package_source_manifest)
+            PackageNameSource.GRADLE -> stringResource(R.string.package_source_gradle)
+            PackageNameSource.APK -> stringResource(R.string.package_source_apk)
+        }
+    } else {
+        null
+    }
+
+    val rowModifier = Modifier
+        .fillMaxWidth()
+        .heightIn(min = 52.dp)
+        .let { if (onClick != null) it.clickable(onClick = onClick) else it }
+        .testTag("detail_package_name_row")
+        .padding(horizontal = 18.dp, vertical = 14.dp)
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = rowModifier
+    ) {
+        Text(
+            text = stringResource(R.string.info_package_name),
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.secondaryText
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End
+            ) {
+                Text(
+                    text = displayValue,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = if (packageName.isBlank()) colors.secondaryText else colors.primaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (isEditable) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = stringResource(R.string.cd_edit_package_name),
+                        tint = colors.accent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+            if (sourceLabel != null) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = colors.segmentedTrack,
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                    modifier = Modifier.testTag("detail_package_source_badge")
+                ) {
+                    Text(
+                        text = sourceLabel,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.secondaryText,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
             }
         }
     }

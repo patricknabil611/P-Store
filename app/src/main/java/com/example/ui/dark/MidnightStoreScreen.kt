@@ -55,6 +55,7 @@ fun MidnightStoreScreen(
     onCancelDownload: (AppItemUiState) -> Unit,
     onCopyAppInfo: (AppItemUiState) -> Unit,
     onHideApp: (AppItemUiState) -> Unit,
+    onRemoveApp: (AppItemUiState) -> Unit,
     onRetryApp: (AppItemUiState) -> Unit,
     onUninstallApp: (AppItemUiState) -> Unit,
     bottomNavSpacerDp: Int = 104,
@@ -64,7 +65,7 @@ fun MidnightStoreScreen(
     val context = LocalContext.current
 
     val eligibleApps = remember(apps) {
-        apps.filter { it.catalogApp.showInLauncher || (it.catalogApp.isSelf && it.updateAvailable) }
+        apps.filter { it.catalogApp.showInLauncher || it.catalogApp.isSelf }
     }
 
     val filteredApps = remember(eligibleApps, selectedFilter) {
@@ -206,6 +207,7 @@ fun MidnightStoreScreen(
                         onCancelDownload = { onCancelDownload(item) },
                         onCopyInfo = { onCopyAppInfo(item) },
                         onHide = { onHideApp(item) },
+                        onRemove = { onRemoveApp(item) },
                         onRetry = { onRetryApp(item) },
                         onUninstall = { onUninstallApp(item) },
                         showReleaseNotesPreview = true

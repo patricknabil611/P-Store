@@ -69,6 +69,10 @@ sealed interface ReleaseStatus {
 
 sealed interface AppActionState {
     data object Idle : AppActionState
+    data class Queued(
+        val position: Int,
+        val targetVersion: String = ""
+    ) : AppActionState
     data object CheckingUpdate : AppActionState
     data class Downloading(
         val progress: Float,
@@ -77,10 +81,14 @@ sealed interface AppActionState {
         val targetVersion: String
     ) : AppActionState
     data object Verifying : AppActionState
+    data class WaitingForInstallConfirmation(
+        val targetVersion: String
+    ) : AppActionState
     data class Installing(val targetVersion: String) : AppActionState
     data class InstalledSuccess(val installedVersion: String) : AppActionState
     data class SignatureMismatch(val message: String) : AppActionState
     data class Error(val message: String) : AppActionState
+    data object Cancelled : AppActionState
 }
 
 sealed interface OlderReleasesState {
@@ -96,12 +104,6 @@ data class RecentUpdateRecord(
     val version: String,
     val updatedAtMillis: Long,
     val repoKey: String = ""
-)
-
-data class HiddenAppInfo(
-    val repoKey: String,
-    val displayName: String,
-    val fullRepoName: String
 )
 
 data class AppItemUiState(
@@ -137,6 +139,13 @@ data class AppItemUiState(
     }
 }
 
+data class HiddenAppInfo(
+    val repoKey: String,
+    val displayName: String,
+    val fullRepoName: String,
+    val catalogApp: CatalogApp? = null
+)
+
 data class SettingsUiState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val autoCheckEnabled: Boolean = true,
@@ -145,5 +154,45 @@ data class SettingsUiState(
     val notificationsEnabled: Boolean = true,
     val hasGitHubToken: Boolean = false,
     val lastCheckedAtMillis: Long = 0L,
-    val cacheSizeFormatted: String = "0.0 MB"
+    val cacheSizeFormatted: String = "0.0 MB",
+    val hiddenApps: List<HiddenAppInfo> = emptyList()
 )
+
+/**
+ * Main screen categorization in exact order:
+ * - Launch grid: all installed apps (excluding P Store itself)
+ * - 1. Update available (including P Store self-update when available)
+ * - 2. Installed (up to date, including P Store itself)
+ * - 3. Not installed
+ */
+data class CategorizedApps(
+    val updateAvailable: List<AppItemUiState>,
+    val installed: List<AppItemUiState>,
+    val notInstalled: List<AppItemUiState>
+) {
+    val isEmpty: Boolean
+        get() = updateAvailable.isEmpty() && installed.isEmpty() && notInstalled.isEmpty()
+
+    /** All installed launcher apps (both update-available and up-to-date). */
+    val launcherInstalled: List<AppItemUiState>
+        get() = (updateAvailable + installed).filter { it.catalogApp.showInLauncher && it.isInstalled }
+}
+
+fun categorizeMainScreenApps(apps: List<AppItemUiState>): CategorizedApps {
+    val updateAvailable = apps.filter {
+        (it.catalogApp.showInLauncher || it.catalogApp.isSelf) &&
+            it.installStatus == AppInstallStatus.UPDATE_AVAILABLE
+    }
+    val installed = apps.filter {
+        (it.catalogApp.showInLauncher || it.catalogApp.isSelf) &&
+            it.installStatus == AppInstallStatus.UP_TO_DATE
+    }
+    val notInstalled = apps.filter {
+        it.catalogApp.showInLauncher && it.installStatus == AppInstallStatus.NOT_INSTALLED
+    }
+    return CategorizedApps(
+        updateAvailable = updateAvailable,
+        installed = installed,
+        notInstalled = notInstalled
+    )
+}

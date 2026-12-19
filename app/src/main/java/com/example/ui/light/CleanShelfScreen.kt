@@ -70,12 +70,15 @@ import com.example.catalog.AppCatalog
 import com.example.model.AppActionState
 import com.example.model.AppInstallStatus
 import com.example.model.AppItemUiState
+import com.example.model.CategorizedApps
 import com.example.model.RecentUpdateRecord
 import com.example.model.ReleaseStatus
+import com.example.model.categorizeMainScreenApps
 import com.example.ui.components.AppBrandIcon
 import com.example.ui.components.AppContextMenu
 import com.example.ui.components.EmptyCatalogCard
 import com.example.ui.components.ErrorActionBox
+import com.example.ui.components.ManualAppBadge
 import com.example.ui.components.NewAppBadge
 import com.example.ui.components.RateLimitNoticeBanner
 import com.example.ui.dark.extractReleaseError
@@ -112,21 +115,33 @@ fun CleanShelfScreen(
     onOpenDetail: (AppItemUiState) -> Unit,
     onCopyAppInfo: (AppItemUiState) -> Unit,
     onHideApp: (AppItemUiState) -> Unit,
+    onRemoveApp: (AppItemUiState) -> Unit,
     onRetryApp: (AppItemUiState) -> Unit,
     onUninstallApp: (AppItemUiState) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = PStoreTheme.colors
 
-    val launcherApps = remember(apps) { apps.filter { it.catalogApp.showInLauncher } }
+    val categorized = remember(apps) { categorizeMainScreenApps(apps) }
     val pendingUpdates = remember(apps) {
         apps.filter { it.updateAvailable && it.latestRelease != null }
     }
     val activeInstallItems = remember(apps) {
         apps.filter {
-            it.actionState is AppActionState.Downloading ||
+            it.actionState is AppActionState.Queued ||
+                it.actionState is AppActionState.Downloading ||
                 it.actionState is AppActionState.Verifying ||
+                it.actionState is AppActionState.WaitingForInstallConfirmation ||
                 it.actionState is AppActionState.Installing
+        }.sortedBy { item ->
+            when (val a = item.actionState) {
+                is AppActionState.Downloading,
+                is AppActionState.Verifying,
+                is AppActionState.WaitingForInstallConfirmation,
+                is AppActionState.Installing -> 0
+                is AppActionState.Queued -> a.position
+                else -> Int.MAX_VALUE
+            }
         }
     }
 
@@ -213,7 +228,7 @@ fun CleanShelfScreen(
                 when (selectedTab) {
                     ShelfTab.MY_APPS -> {
                         ShelfMyAppsContent(
-                            launcherApps = launcherApps,
+                            categorized = categorized,
                             isRefreshing = isRefreshing,
                             pendingUpdateCount = pendingUpdates.size,
                             isUpdatingAll = isUpdatingAll,
@@ -228,6 +243,7 @@ fun CleanShelfScreen(
                             onOpenDetail = onOpenDetail,
                             onCopyAppInfo = onCopyAppInfo,
                             onHideApp = onHideApp,
+                            onRemoveApp = onRemoveApp,
                             onRetryApp = onRetryApp,
                             onUninstallApp = onUninstallApp
                         )
@@ -246,6 +262,7 @@ fun CleanShelfScreen(
                             onOpenApp = onOpenApp,
                             onCopyAppInfo = onCopyAppInfo,
                             onHideApp = onHideApp,
+                            onRemoveApp = onRemoveApp,
                             onUninstallApp = onUninstallApp
                         )
                     }
@@ -368,7 +385,7 @@ private fun SegmentTabItem(
 
 @Composable
 private fun ShelfMyAppsContent(
-    launcherApps: List<AppItemUiState>,
+    categorized: CategorizedApps,
     isRefreshing: Boolean,
     pendingUpdateCount: Int,
     isUpdatingAll: Boolean,
@@ -383,6 +400,7 @@ private fun ShelfMyAppsContent(
     onOpenDetail: (AppItemUiState) -> Unit,
     onCopyAppInfo: (AppItemUiState) -> Unit,
     onHideApp: (AppItemUiState) -> Unit,
+    onRemoveApp: (AppItemUiState) -> Unit,
     onRetryApp: (AppItemUiState) -> Unit,
     onUninstallApp: (AppItemUiState) -> Unit
 ) {
@@ -460,40 +478,69 @@ private fun ShelfMyAppsContent(
             }
         }
 
-        // Single white card containing all launcher apps with subtle row dividers, or empty state
-        if (launcherApps.isEmpty() && !isRefreshing) {
+        // Categorized cards: Update available -> Installed -> Not installed
+        if (categorized.isEmpty && !isRefreshing) {
             item(key = "shelf_empty_catalog") {
                 EmptyCatalogCard()
             }
-        } else if (launcherApps.isNotEmpty()) {
-            item(key = "shelf_apps_card") {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = colors.card,
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        launcherApps.forEachIndexed { index, item ->
-                            ShelfAppRow(
-                                item = item,
-                                onRowClick = { onOpenDetail(item) },
-                                onOpen = { onOpenApp(item) },
-                                onInstallOrUpdate = { onInstallOrUpdate(item) },
-                                onCancelDownload = { onCancelDownload(item) },
-                                onCopyInfo = { onCopyAppInfo(item) },
-                                onHide = { onHideApp(item) },
-                                onRetry = { onRetryApp(item) },
-                                onUninstall = { onUninstallApp(item) }
-                            )
-                            if (index < launcherApps.lastIndex) {
-                                HorizontalDivider(
-                                    color = colors.divider,
-                                    modifier = Modifier.padding(horizontal = 16.dp)
-                                )
-                            }
-                        }
-                    }
+        } else {
+            if (categorized.updateAvailable.isNotEmpty()) {
+                item(key = "shelf_category_update_available") {
+                    ShelfCategorySection(
+                        title = stringResource(R.string.section_category_update_available),
+                        items = categorized.updateAvailable,
+                        highlightHeader = true,
+                        testTag = "shelf_category_update_available",
+                        onOpenDetail = onOpenDetail,
+                        onOpenApp = onOpenApp,
+                        onInstallOrUpdate = onInstallOrUpdate,
+                        onCancelDownload = onCancelDownload,
+                        onCopyAppInfo = onCopyAppInfo,
+                        onHideApp = onHideApp,
+                        onRemoveApp = onRemoveApp,
+                        onRetryApp = onRetryApp,
+                        onUninstallApp = onUninstallApp
+                    )
+                }
+            }
+
+            if (categorized.installed.isNotEmpty()) {
+                item(key = "shelf_category_installed") {
+                    ShelfCategorySection(
+                        title = stringResource(R.string.section_category_installed),
+                        items = categorized.installed,
+                        highlightHeader = false,
+                        testTag = "shelf_category_installed",
+                        onOpenDetail = onOpenDetail,
+                        onOpenApp = onOpenApp,
+                        onInstallOrUpdate = onInstallOrUpdate,
+                        onCancelDownload = onCancelDownload,
+                        onCopyAppInfo = onCopyAppInfo,
+                        onHideApp = onHideApp,
+                        onRemoveApp = onRemoveApp,
+                        onRetryApp = onRetryApp,
+                        onUninstallApp = onUninstallApp
+                    )
+                }
+            }
+
+            if (categorized.notInstalled.isNotEmpty()) {
+                item(key = "shelf_category_not_installed") {
+                    ShelfCategorySection(
+                        title = stringResource(R.string.section_category_not_installed),
+                        items = categorized.notInstalled,
+                        highlightHeader = false,
+                        testTag = "shelf_category_not_installed",
+                        onOpenDetail = onOpenDetail,
+                        onOpenApp = onOpenApp,
+                        onInstallOrUpdate = onInstallOrUpdate,
+                        onCancelDownload = onCancelDownload,
+                        onCopyAppInfo = onCopyAppInfo,
+                        onHideApp = onHideApp,
+                        onRemoveApp = onRemoveApp,
+                        onRetryApp = onRetryApp,
+                        onUninstallApp = onUninstallApp
+                    )
                 }
             }
         }
@@ -513,6 +560,86 @@ private fun ShelfMyAppsContent(
     }
 }
 
+@Composable
+private fun ShelfCategorySection(
+    title: String,
+    items: List<AppItemUiState>,
+    highlightHeader: Boolean,
+    testTag: String,
+    onOpenDetail: (AppItemUiState) -> Unit,
+    onOpenApp: (AppItemUiState) -> Unit,
+    onInstallOrUpdate: (AppItemUiState) -> Unit,
+    onCancelDownload: (AppItemUiState) -> Unit,
+    onCopyAppInfo: (AppItemUiState) -> Unit,
+    onHideApp: (AppItemUiState) -> Unit,
+    onRemoveApp: (AppItemUiState) -> Unit,
+    onRetryApp: (AppItemUiState) -> Unit,
+    onUninstallApp: (AppItemUiState) -> Unit
+) {
+    val colors = PStoreTheme.colors
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 4.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (highlightHeader) colors.accent else colors.secondaryText
+            )
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (highlightHeader) colors.bannerBackground else colors.segmentedTrack
+            ) {
+                Text(
+                    text = items.size.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (highlightHeader) colors.accent else colors.secondaryText,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = colors.card,
+            shadowElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                items.forEachIndexed { index, item ->
+                    ShelfAppRow(
+                        item = item,
+                        onRowClick = { onOpenDetail(item) },
+                        onOpen = { onOpenApp(item) },
+                        onInstallOrUpdate = { onInstallOrUpdate(item) },
+                        onCancelDownload = { onCancelDownload(item) },
+                        onCopyInfo = { onCopyAppInfo(item) },
+                        onHide = { onHideApp(item) },
+                        onRemove = { onRemoveApp(item) },
+                        onRetry = { onRetryApp(item) },
+                        onUninstall = { onUninstallApp(item) }
+                    )
+                    if (index < items.lastIndex) {
+                        HorizontalDivider(
+                            color = colors.divider,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ShelfAppRow(
@@ -523,12 +650,18 @@ private fun ShelfAppRow(
     onCancelDownload: () -> Unit,
     onCopyInfo: () -> Unit,
     onHide: () -> Unit,
+    onRemove: () -> Unit,
     onRetry: () -> Unit,
     onUninstall: () -> Unit
 ) {
     val colors = PStoreTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
     val isNew = remember(item.catalogApp.firstDiscoveredAtMillis) { item.isNewlyDiscovered() }
+    val title = if (item.catalogApp.isSelf) {
+        stringResource(R.string.pstore_this_app)
+    } else {
+        item.catalogApp.displayName
+    }
 
     Box(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -559,23 +692,32 @@ private fun ShelfAppRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = item.catalogApp.displayName,
+                            text = title,
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.primaryText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (item.catalogApp.isManual && !item.catalogApp.isSelf) {
+                            ManualAppBadge()
+                        }
                         if (isNew) {
                             NewAppBadge()
                         }
                     }
                     Spacer(modifier = Modifier.height(3.dp))
                     val (statusText, isHighlight) = buildShelfStatusText(item)
+                    val statusColor = when (item.actionState) {
+                        is AppActionState.InstalledSuccess -> colors.success
+                        is AppActionState.Error,
+                        is AppActionState.SignatureMismatch -> colors.error
+                        else -> if (isHighlight) colors.accent else colors.secondaryText
+                    }
                     Text(
                         text = statusText,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (isHighlight) colors.accent else colors.secondaryText,
+                        color = statusColor,
                         fontWeight = if (isHighlight) FontWeight.Medium else FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -631,7 +773,8 @@ private fun ShelfAppRow(
             onOpen = onOpen,
             onUpdate = onInstallOrUpdate,
             onCopyInfo = onCopyInfo,
-            onHide = onHide
+            onHide = onHide,
+            onRemove = onRemove
         )
     }
 }
@@ -645,6 +788,27 @@ private fun ShelfPillActionButton(
 ) {
     val colors = PStoreTheme.colors
     when (val action = item.actionState) {
+        is AppActionState.Queued -> {
+            Surface(
+                onClick = onCancelDownload,
+                shape = RoundedCornerShape(20.dp),
+                color = colors.neutralPillBg,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("shelf_cancel_queued_${item.id}")
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.secondaryText
+                    )
+                }
+            }
+        }
         is AppActionState.Downloading -> {
             val pct = (action.progress * 100).toInt().coerceIn(0, 100)
             Surface(
@@ -652,7 +816,7 @@ private fun ShelfPillActionButton(
                 shape = RoundedCornerShape(20.dp),
                 color = colors.bannerBackground,
                 modifier = Modifier
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("shelf_cancel_${item.packageName}")
             ) {
                 Row(
@@ -675,12 +839,53 @@ private fun ShelfPillActionButton(
                 }
             }
         }
+        is AppActionState.WaitingForInstallConfirmation -> {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Button(
+                    onClick = onInstallOrUpdate,
+                    shape = RoundedCornerShape(20.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = colors.onAccent
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("shelf_tap_install_${item.id}")
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_tap_to_install),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+                Surface(
+                    onClick = onCancelDownload,
+                    shape = CircleShape,
+                    color = colors.neutralPillBg,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("shelf_cancel_confirm_${item.id}")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.cd_cancel_download),
+                            tint = colors.primaryText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
         is AppActionState.CheckingUpdate,
         is AppActionState.Verifying,
         is AppActionState.Installing -> {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.size(44.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 CircularProgressIndicator(
                     color = colors.accent,
@@ -689,26 +894,45 @@ private fun ShelfPillActionButton(
                 )
             }
         }
+        is AppActionState.InstalledSuccess -> {
+            Text(
+                text = stringResource(R.string.status_installed_success),
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.success,
+                modifier = Modifier.padding(horizontal = 6.dp)
+            )
+        }
         else -> {
             when (item.installStatus) {
                 AppInstallStatus.UP_TO_DATE -> {
-                    Button(
-                        onClick = onOpen,
-                        shape = RoundedCornerShape(20.dp),
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.neutralPillBg,
-                            contentColor = colors.primaryText
-                        ),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                        modifier = Modifier
-                            .heightIn(min = 44.dp)
-                            .testTag("shelf_open_${item.packageName}")
-                    ) {
+                    if (item.catalogApp.isSelf) {
                         Text(
-                            text = stringResource(R.string.action_open),
-                            style = MaterialTheme.typography.labelLarge
+                            text = stringResource(R.string.status_latest_check_badge),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.success,
+                            modifier = Modifier
+                                .padding(horizontal = 6.dp)
+                                .testTag("shelf_self_latest_${item.packageName}")
                         )
+                    } else {
+                        Button(
+                            onClick = onOpen,
+                            shape = RoundedCornerShape(20.dp),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.neutralPillBg,
+                                contentColor = colors.primaryText
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                            modifier = Modifier
+                                .heightIn(min = 44.dp)
+                                .testTag("shelf_open_${item.packageName}")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.action_open),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
                     }
                 }
                 AppInstallStatus.UPDATE_AVAILABLE -> {
@@ -757,8 +981,23 @@ private fun ShelfPillActionButton(
 
 @Composable
 private fun buildShelfStatusText(item: AppItemUiState): Pair<String, Boolean> {
-    if (item.actionState is AppActionState.CheckingUpdate) {
-        return stringResource(R.string.status_checking_update) to true
+    when (val action = item.actionState) {
+        is AppActionState.Queued -> return stringResource(R.string.queue_state_queued, action.position) to true
+        is AppActionState.Downloading -> {
+            val pct = (action.progress * 100).toInt().coerceIn(0, 100)
+            return stringResource(R.string.queue_state_downloading_pct, pct) to true
+        }
+        is AppActionState.CheckingUpdate -> return stringResource(R.string.status_checking_update) to true
+        is AppActionState.Verifying -> return stringResource(R.string.status_verifying) to true
+        is AppActionState.WaitingForInstallConfirmation -> {
+            return stringResource(R.string.queue_state_waiting_confirmation) to true
+        }
+        is AppActionState.Installing -> return stringResource(R.string.status_installing) to true
+        is AppActionState.InstalledSuccess -> return stringResource(R.string.queue_state_done) to true
+        is AppActionState.Error,
+        is AppActionState.SignatureMismatch -> return stringResource(R.string.queue_state_failed) to true
+        is AppActionState.Cancelled -> return stringResource(R.string.queue_state_cancelled) to false
+        is AppActionState.Idle -> Unit
     }
     val installedVer = VersionComparator.cleanVersion(item.effectiveInstalledVersion)
     val release = item.latestRelease
@@ -798,6 +1037,7 @@ private fun ShelfUpdatesContent(
     onOpenApp: (AppItemUiState) -> Unit,
     onCopyAppInfo: (AppItemUiState) -> Unit,
     onHideApp: (AppItemUiState) -> Unit,
+    onRemoveApp: (AppItemUiState) -> Unit,
     onUninstallApp: (AppItemUiState) -> Unit
 ) {
     val colors = PStoreTheme.colors
@@ -839,6 +1079,7 @@ private fun ShelfUpdatesContent(
             items(activeInstallItems, key = { "active_${it.id}" }) { item ->
                 ShelfInstallingCard(
                     item = item,
+                    onTapInstall = { onInstallOrUpdate(item) },
                     onCancel = { onCancelDownload(item) }
                 )
             }
@@ -920,6 +1161,7 @@ private fun ShelfUpdatesContent(
                                 onUpdate = { onInstallOrUpdate(item) },
                                 onCopyInfo = { onCopyAppInfo(item) },
                                 onHide = { onHideApp(item) },
+                                onRemove = { onRemoveApp(item) },
                                 onUninstall = { onUninstallApp(item) }
                             )
                             if (index < remainingPending.lastIndex) {
@@ -1053,6 +1295,7 @@ private fun ShelfUpdatesContent(
 @Composable
 private fun ShelfInstallingCard(
     item: AppItemUiState,
+    onTapInstall: () -> Unit,
     onCancel: () -> Unit
 ) {
     val colors = PStoreTheme.colors
@@ -1064,7 +1307,9 @@ private fun ShelfInstallingCard(
     val installedVer = VersionComparator.cleanVersion(item.effectiveInstalledVersion)
     val action = item.actionState
     val targetVer = when (action) {
+        is AppActionState.Queued -> action.targetVersion
         is AppActionState.Downloading -> action.targetVersion
+        is AppActionState.WaitingForInstallConfirmation -> action.targetVersion
         is AppActionState.Installing -> action.targetVersion
         else -> item.latestRelease?.displayVersion ?: ""
     }
@@ -1107,13 +1352,16 @@ private fun ShelfInstallingCard(
                     )
                 }
 
-                if (action is AppActionState.Downloading) {
+                if (action is AppActionState.Downloading ||
+                    action is AppActionState.Queued ||
+                    action is AppActionState.WaitingForInstallConfirmation
+                ) {
                     Surface(
                         onClick = onCancel,
                         shape = CircleShape,
                         color = colors.neutralPillBg,
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .testTag("shelf_installing_cancel_${item.packageName}")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -1131,6 +1379,14 @@ private fun ShelfInstallingCard(
             Spacer(modifier = Modifier.height(14.dp))
 
             when (action) {
+                is AppActionState.Queued -> {
+                    Text(
+                        text = stringResource(R.string.queue_state_queued, action.position),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.accent
+                    )
+                }
                 is AppActionState.Downloading -> {
                     val pct = (action.progress * 100).toInt().coerceIn(0, 100)
                     LinearProgressIndicator(
@@ -1179,6 +1435,39 @@ private fun ShelfInstallingCard(
                         color = colors.secondaryText
                     )
                 }
+                is AppActionState.WaitingForInstallConfirmation -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = stringResource(R.string.queue_state_waiting_confirmation),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.accent,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = onTapInstall,
+                            shape = RoundedCornerShape(18.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = colors.onAccent
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("shelf_installing_tap_confirm_${item.id}")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.action_tap_to_install),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+                }
                 is AppActionState.Installing -> {
                     LinearProgressIndicator(
                         color = colors.accent,
@@ -1210,6 +1499,7 @@ private fun ShelfPendingUpdateRow(
     onUpdate: () -> Unit,
     onCopyInfo: () -> Unit,
     onHide: () -> Unit,
+    onRemove: () -> Unit,
     onUninstall: () -> Unit
 ) {
     val colors = PStoreTheme.colors
@@ -1224,15 +1514,21 @@ private fun ShelfPendingUpdateRow(
     val release = item.latestRelease
     val sizeStr = release?.let { Formatters.formatFileSize(it.apkSize) }.orEmpty()
     val isCheckingUpdate = item.actionState is AppActionState.CheckingUpdate
-    val subtitle = when {
-        isCheckingUpdate -> stringResource(R.string.status_checking_update)
-        release != null && sizeStr.isNotBlank() -> {
-            stringResource(R.string.status_update_arrow_size, installedVer, release.displayVersion, sizeStr)
+    val subtitle = when (item.actionState) {
+        is AppActionState.CheckingUpdate -> stringResource(R.string.status_checking_update)
+        is AppActionState.Cancelled -> stringResource(R.string.queue_state_cancelled)
+        is AppActionState.Error,
+        is AppActionState.SignatureMismatch -> stringResource(R.string.queue_state_failed)
+        is AppActionState.InstalledSuccess -> stringResource(R.string.queue_state_done)
+        else -> when {
+            release != null && sizeStr.isNotBlank() -> {
+                stringResource(R.string.status_update_arrow_size, installedVer, release.displayVersion, sizeStr)
+            }
+            release != null -> {
+                stringResource(R.string.status_update_arrow, installedVer, release.displayVersion)
+            }
+            else -> ""
         }
-        release != null -> {
-            stringResource(R.string.status_update_arrow, installedVer, release.displayVersion)
-        }
-        else -> ""
     }
 
     Box(modifier = Modifier.fillMaxWidth()) {
@@ -1268,6 +1564,9 @@ private fun ShelfPendingUpdateRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (item.catalogApp.isManual && !item.catalogApp.isSelf) {
+                            ManualAppBadge()
+                        }
                         if (isNew) {
                             NewAppBadge()
                         }
@@ -1339,7 +1638,8 @@ private fun ShelfPendingUpdateRow(
             onOpen = onOpen,
             onUpdate = onUpdate,
             onCopyInfo = onCopyInfo,
-            onHide = onHide
+            onHide = onHide,
+            onRemove = onRemove
         )
     }
 }

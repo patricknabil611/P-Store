@@ -13,7 +13,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -33,7 +35,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.model.ThemeMode
 import com.example.ui.components.AddAppDialog
-import com.example.ui.components.HideAppConfirmDialog
+import com.example.ui.components.AddAppOptionsSheet
+import com.example.ui.components.RemoveManualAppDialog
 import com.example.ui.components.UnknownAppsPermissionDialog
 import com.example.ui.dark.MidnightDockShell
 import com.example.ui.dark.MidnightHomeScreen
@@ -42,20 +45,28 @@ import com.example.ui.dark.MidnightTab
 import com.example.ui.light.CleanShelfScreen
 import com.example.ui.light.ShelfTab
 import com.example.ui.screens.AppDetailScreen
+import com.example.ui.screens.HiddenAppsScreen
+import com.example.ui.screens.InstalledAppsPickerScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.MyApplicationTheme
+import com.example.installer.UpdateQueueService
 import com.example.viewmodel.MainViewModel
 import com.example.viewmodel.UiMessage
 import com.example.worker.UpdateCheckWorker
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
     private val _pendingOpenAppKey = MutableStateFlow<String?>(null)
     private val pendingOpenAppKey: StateFlow<String?> = _pendingOpenAppKey.asStateFlow()
+
+    private val _pendingConfirmInstallKey = MutableStateFlow<String?>(null)
+    private val pendingConfirmInstallKey: StateFlow<String?> = _pendingConfirmInstallKey.asStateFlow()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,9 +74,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val deepLinkKey by pendingOpenAppKey.collectAsStateWithLifecycle()
+            val confirmInstallKey by pendingConfirmInstallKey.collectAsStateWithLifecycle()
             PStoreRoot(
                 deepLinkAppKey = deepLinkKey,
                 onConsumeDeepLink = { _pendingOpenAppKey.value = null },
+                confirmInstallRepoKey = confirmInstallKey,
+                onConsumeConfirmInstall = { _pendingConfirmInstallKey.value = null },
                 onUpdateSystemBars = { isDark ->
                     enableEdgeToEdge(
                         statusBarStyle = if (isDark) {
@@ -102,6 +116,11 @@ class MainActivity : ComponentActivity() {
             _pendingOpenAppKey.value = key.lowercase()
             intent.removeExtra(UpdateCheckWorker.EXTRA_OPEN_APP_KEY)
         }
+        val confirmKey = intent?.getStringExtra(UpdateQueueService.EXTRA_CONFIRM_INSTALL_REPO_KEY)
+        if (!confirmKey.isNullOrBlank()) {
+            _pendingConfirmInstallKey.value = confirmKey.lowercase()
+            intent.removeExtra(UpdateQueueService.EXTRA_CONFIRM_INSTALL_REPO_KEY)
+        }
     }
 }
 
@@ -109,6 +128,8 @@ class MainActivity : ComponentActivity() {
 fun PStoreRoot(
     deepLinkAppKey: String? = null,
     onConsumeDeepLink: () -> Unit = {},
+    confirmInstallRepoKey: String? = null,
+    onConsumeConfirmInstall: () -> Unit = {},
     onUpdateSystemBars: (Boolean) -> Unit,
     viewModel: MainViewModel = viewModel()
 ) {
@@ -116,7 +137,6 @@ fun PStoreRoot(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val apps by viewModel.apps.collectAsStateWithLifecycle()
-    val hiddenApps by viewModel.hiddenApps.collectAsStateWithLifecycle()
     val rateLimitNotice by viewModel.rateLimitNotice.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val recentUpdates by viewModel.recentUpdates.collectAsStateWithLifecycle()
@@ -126,6 +146,9 @@ fun PStoreRoot(
     val updatingCurrent by viewModel.updatingAllCurrentIndex.collectAsStateWithLifecycle()
     val updatingTotal by viewModel.updatingAllTotal.collectAsStateWithLifecycle()
     val showPermissionDialog by viewModel.showUnknownAppsPermissionDialog.collectAsStateWithLifecycle()
+    val installedDeviceApps by viewModel.installedDeviceApps.collectAsStateWithLifecycle()
+    val isLoadingInstalledApps by viewModel.isLoadingInstalledApps.collectAsStateWithLifecycle()
+    val repoLookupState by viewModel.repoLookupState.collectAsStateWithLifecycle()
 
     val isSystemDark = isSystemInDarkTheme()
     val isDarkTheme = when (settings.themeMode) {
@@ -155,12 +178,19 @@ fun PStoreRoot(
         }
     }
 
-    // Resume pending install after returning from Android's "Install unknown apps" settings
+    // Trigger pending install confirmation when launched from "Tap to install" notification
+    LaunchedEffect(confirmInstallRepoKey) {
+        if (!confirmInstallRepoKey.isNullOrBlank()) {
+            viewModel.confirmPendingInstallByRepoKey(confirmInstallRepoKey)
+            onConsumeConfirmInstall()
+        }
+    }
+
+    // Resume pending installs, check active install sessions on resume, and refresh installed status
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.resumeAfterPermissionCheck()
-                viewModel.refreshInstalledStatus()
+                viewModel.onAppResumed()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -172,6 +202,36 @@ fun PStoreRoot(
         viewModel.uiMessages.collectLatest { msg ->
             when (msg) {
                 is UiMessage.Snackbar -> snackbarHostState.showSnackbar(msg.message)
+                is UiMessage.UndoRemoveSnackbar -> {
+                    val autoDismissJob = launch {
+                        delay(5_000)
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                    }
+                    val result = snackbarHostState.showSnackbar(
+                        message = msg.message,
+                        actionLabel = msg.actionLabel,
+                        duration = SnackbarDuration.Indefinite
+                    )
+                    autoDismissJob.cancel()
+                    if (result == SnackbarResult.ActionPerformed) {
+                        viewModel.undoRemoveManualApp(msg.removedApp)
+                    }
+                }
+                is UiMessage.UndoHideSnackbar -> {
+                    val autoDismissJob = launch {
+                        delay(5_000)
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                    }
+                    val result = snackbarHostState.showSnackbar(
+                        message = msg.message,
+                        actionLabel = msg.actionLabel,
+                        duration = SnackbarDuration.Indefinite
+                    )
+                    autoDismissJob.cancel()
+                    if (result == SnackbarResult.ActionPerformed) {
+                        viewModel.unhideApp(msg.hiddenRepoKey, showSnackbar = false)
+                    }
+                }
             }
         }
     }
@@ -181,8 +241,13 @@ fun PStoreRoot(
     var midnightTab by rememberSaveable { mutableStateOf(MidnightTab.HOME) }
     var shelfTab by rememberSaveable { mutableStateOf(ShelfTab.MY_APPS) }
     var shelfSettingsOpen by rememberSaveable { mutableStateOf(false) }
+    var hiddenAppsOpen by rememberSaveable { mutableStateOf(false) }
+    var installedAppsPickerOpen by rememberSaveable { mutableStateOf(false) }
+    var showAddAppOptionsSheet by rememberSaveable { mutableStateOf(false) }
     var showAddAppDialog by rememberSaveable { mutableStateOf(false) }
-    var pendingHideAppId by rememberSaveable { mutableStateOf<String?>(null) }
+    var addDialogPrefillName by rememberSaveable { mutableStateOf("") }
+    var addDialogPrefillPackage by rememberSaveable { mutableStateOf("") }
+    var pendingRemoveAppId by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Open target app detail page when launched from a "New app available" notification
     LaunchedEffect(deepLinkAppKey, apps) {
@@ -194,6 +259,8 @@ fun PStoreRoot(
             if (target != null) {
                 selectedDetailAppId = target.id
                 shelfSettingsOpen = false
+                hiddenAppsOpen = false
+                installedAppsPickerOpen = false
                 onConsumeDeepLink()
             }
         }
@@ -201,6 +268,9 @@ fun PStoreRoot(
 
     val selfAppState = remember(apps) { apps.firstOrNull { it.catalogApp.isSelf } }
     val updateCount = remember(apps) { apps.count { it.updateAvailable && it.latestRelease != null } }
+    val catalogPackageNames = remember(apps) {
+        apps.map { it.packageName }.filter { it.isNotBlank() }.toSet()
+    }
 
     MyApplicationTheme(darkTheme = isDarkTheme) {
         Surface(modifier = Modifier.fillMaxSize()) {
@@ -211,28 +281,48 @@ fun PStoreRoot(
                 )
             }
 
+            if (showAddAppOptionsSheet) {
+                AddAppOptionsSheet(
+                    onAddFromGitHubLink = {
+                        addDialogPrefillName = ""
+                        addDialogPrefillPackage = ""
+                        showAddAppDialog = true
+                    },
+                    onPickFromInstalledApps = {
+                        installedAppsPickerOpen = true
+                    },
+                    onDismiss = { showAddAppOptionsSheet = false }
+                )
+            }
+
             if (showAddAppDialog) {
                 AddAppDialog(
                     onAddApp = { name, pkg, repo, color, icon ->
                         viewModel.addApp(name, pkg, repo, color, icon)
                     },
-                    onDismiss = { showAddAppDialog = false }
+                    onDismiss = {
+                        showAddAppDialog = false
+                        addDialogPrefillName = ""
+                        addDialogPrefillPackage = ""
+                    },
+                    initialDisplayName = addDialogPrefillName,
+                    initialPackageName = addDialogPrefillPackage
                 )
             }
 
-            val pendingHideItem = pendingHideAppId?.let { id ->
-                apps.firstOrNull { it.id == id }
+            val pendingRemoveItem = pendingRemoveAppId?.let { id ->
+                apps.firstOrNull { it.id == id && it.catalogApp.isManual && !it.catalogApp.isSelf }
             }
-            if (pendingHideItem != null) {
-                HideAppConfirmDialog(
-                    item = pendingHideItem,
-                    onConfirmHide = {
-                        if (selectedDetailAppId == pendingHideItem.id) {
+            if (pendingRemoveItem != null) {
+                RemoveManualAppDialog(
+                    item = pendingRemoveItem,
+                    onConfirmRemove = { alsoUninstall ->
+                        if (selectedDetailAppId == pendingRemoveItem.id) {
                             selectedDetailAppId = null
                         }
-                        viewModel.hideApp(pendingHideItem)
+                        viewModel.removeManualApp(pendingRemoveItem, alsoUninstall)
                     },
-                    onDismiss = { pendingHideAppId = null }
+                    onDismiss = { pendingRemoveAppId = null }
                 )
             }
 
@@ -257,7 +347,50 @@ fun PStoreRoot(
                         onCycleAutoUpdate = { viewModel.cyclePerAppAutoUpdate(detailItem) },
                         onLoadOlderReleases = { viewModel.loadOlderReleases(detailItem) },
                         onCopyAppInfo = { viewModel.copyAppInfo(detailItem.catalogApp) },
-                        onHideApp = { pendingHideAppId = detailItem.id }
+                        onHideApp = {
+                            selectedDetailAppId = null
+                            viewModel.hideApp(detailItem)
+                        },
+                        onRemoveApp = { pendingRemoveAppId = detailItem.id },
+                        onUpdatePackageName = { newPkg ->
+                            viewModel.updateAppPackageName(detailItem, newPkg)
+                        }
+                    )
+                }
+
+                installedAppsPickerOpen -> {
+                    InstalledAppsPickerScreen(
+                        installedApps = installedDeviceApps,
+                        isLoading = isLoadingInstalledApps,
+                        catalogPackageNames = catalogPackageNames,
+                        lookupState = repoLookupState,
+                        snackbarHostState = snackbarHostState,
+                        onLoadApps = { viewModel.loadInstalledDeviceApps() },
+                        onNavigateBack = {
+                            viewModel.dismissRepoLookup()
+                            installedAppsPickerOpen = false
+                        },
+                        onSelectApp = { app -> viewModel.lookupGitHubReposForInstalledApp(app) },
+                        onDismissLookup = { viewModel.dismissRepoLookup() },
+                        onAddCandidate = { app, candidate ->
+                            viewModel.addAppFromInstalledCandidate(app, candidate)
+                        },
+                        onPasteGitHubLinkInstead = { app ->
+                            viewModel.dismissRepoLookup()
+                            addDialogPrefillName = app.label
+                            addDialogPrefillPackage = app.packageName
+                            showAddAppDialog = true
+                        }
+                    )
+                }
+
+                hiddenAppsOpen -> {
+                    HiddenAppsScreen(
+                        hiddenApps = settings.hiddenApps,
+                        snackbarHostState = snackbarHostState,
+                        onNavigateBack = { hiddenAppsOpen = false },
+                        onUnhideApp = { viewModel.unhideApp(it) },
+                        onUnhideAll = { viewModel.unhideAllApps() }
                     )
                 }
 
@@ -280,14 +413,15 @@ fun PStoreRoot(
                                     lastCheckedAtMillis = settings.lastCheckedAtMillis,
                                     rateLimitNotice = rateLimitNotice,
                                     onRefresh = { viewModel.refreshReleases() },
-                                    onAddApp = { showAddAppDialog = true },
+                                    onAddApp = { showAddAppOptionsSheet = true },
                                     onOpenApp = { viewModel.openApp(it) },
                                     onInstallOrUpdate = { viewModel.onInstallOrUpdateClicked(it) },
                                     onCancelDownload = { viewModel.cancelDownload(it) },
                                     onUpdateAll = { viewModel.updateAllApps() },
                                     onOpenDetail = { selectedDetailAppId = it.id },
                                     onCopyAppInfo = { viewModel.copyAppInfo(it.catalogApp) },
-                                    onHideApp = { pendingHideAppId = it.id },
+                                    onHideApp = { viewModel.hideApp(it) },
+                                    onRemoveApp = { pendingRemoveAppId = it.id },
                                     onRetryApp = { viewModel.refreshSingleApp(it.id) },
                                     onUninstallApp = { viewModel.uninstallApp(it) }
                                 )
@@ -302,13 +436,14 @@ fun PStoreRoot(
                                     rateLimitNotice = rateLimitNotice,
                                     onSelectFilter = { viewModel.setStoreFilter(it) },
                                     onRefresh = { viewModel.refreshReleases() },
-                                    onAddApp = { showAddAppDialog = true },
+                                    onAddApp = { showAddAppOptionsSheet = true },
                                     onOpenDetail = { selectedDetailAppId = it.id },
                                     onOpenApp = { viewModel.openApp(it) },
                                     onInstallOrUpdate = { viewModel.onInstallOrUpdateClicked(it) },
                                     onCancelDownload = { viewModel.cancelDownload(it) },
                                     onCopyAppInfo = { viewModel.copyAppInfo(it.catalogApp) },
-                                    onHideApp = { pendingHideAppId = it.id },
+                                    onHideApp = { viewModel.hideApp(it) },
+                                    onRemoveApp = { pendingRemoveAppId = it.id },
                                     onRetryApp = { viewModel.refreshSingleApp(it.id) },
                                     onUninstallApp = { viewModel.uninstallApp(it) }
                                 )
@@ -318,7 +453,6 @@ fun PStoreRoot(
                                 SettingsScreen(
                                     settings = settings,
                                     selfAppState = selfAppState,
-                                    hiddenApps = hiddenApps,
                                     totalAppsCount = apps.size,
                                     snackbarHostState = null,
                                     showBackButton = false,
@@ -330,8 +464,9 @@ fun PStoreRoot(
                                     onToggleNotifications = { viewModel.setNotificationsEnabled(it) },
                                     onSaveGitHubToken = { viewModel.saveGitHubToken(it) },
                                     onClearGitHubToken = { viewModel.clearGitHubToken() },
-                                    onUnhideApp = { viewModel.unhideApp(it) },
                                     onCopyAllAppsInfo = { viewModel.copyAllAppsInfo() },
+                                    onOpenInstalledAppsPicker = { installedAppsPickerOpen = true },
+                                    onOpenHiddenApps = { hiddenAppsOpen = true },
                                     onClearCache = { viewModel.clearDownloadCache() },
                                     onCheckPStoreUpdate = { viewModel.checkForPStoreUpdate() },
                                     onInstallPStoreUpdate = { viewModel.onInstallOrUpdateClicked(it) },
@@ -347,7 +482,6 @@ fun PStoreRoot(
                     SettingsScreen(
                         settings = settings,
                         selfAppState = selfAppState,
-                        hiddenApps = hiddenApps,
                         totalAppsCount = apps.size,
                         snackbarHostState = snackbarHostState,
                         showBackButton = true,
@@ -359,8 +493,9 @@ fun PStoreRoot(
                         onToggleNotifications = { viewModel.setNotificationsEnabled(it) },
                         onSaveGitHubToken = { viewModel.saveGitHubToken(it) },
                         onClearGitHubToken = { viewModel.clearGitHubToken() },
-                        onUnhideApp = { viewModel.unhideApp(it) },
                         onCopyAllAppsInfo = { viewModel.copyAllAppsInfo() },
+                        onOpenInstalledAppsPicker = { installedAppsPickerOpen = true },
+                        onOpenHiddenApps = { hiddenAppsOpen = true },
                         onClearCache = { viewModel.clearDownloadCache() },
                         onCheckPStoreUpdate = { viewModel.checkForPStoreUpdate() },
                         onInstallPStoreUpdate = { viewModel.onInstallOrUpdateClicked(it) }
@@ -381,7 +516,7 @@ fun PStoreRoot(
                         snackbarHostState = snackbarHostState,
                         onSelectTab = { shelfTab = it },
                         onRefresh = { viewModel.refreshReleases() },
-                        onAddApp = { showAddAppDialog = true },
+                        onAddApp = { showAddAppOptionsSheet = true },
                         onOpenSettings = { shelfSettingsOpen = true },
                         onOpenApp = { viewModel.openApp(it) },
                         onInstallOrUpdate = { viewModel.onInstallOrUpdateClicked(it) },
@@ -389,7 +524,8 @@ fun PStoreRoot(
                         onUpdateAll = { viewModel.updateAllApps() },
                         onOpenDetail = { selectedDetailAppId = it.id },
                         onCopyAppInfo = { viewModel.copyAppInfo(it.catalogApp) },
-                        onHideApp = { pendingHideAppId = it.id },
+                        onHideApp = { viewModel.hideApp(it) },
+                        onRemoveApp = { pendingRemoveAppId = it.id },
                         onRetryApp = { viewModel.refreshSingleApp(it.id) },
                         onUninstallApp = { viewModel.uninstallApp(it) }
                     )

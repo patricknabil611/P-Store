@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +23,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Refresh
@@ -61,7 +64,6 @@ import androidx.core.content.pm.PackageInfoCompat
 import com.example.R
 import com.example.model.AppItemUiState
 import com.example.model.CheckIntervalHours
-import com.example.model.HiddenAppInfo
 import com.example.model.NetworkPreference
 import com.example.model.SettingsUiState
 import com.example.model.ThemeMode
@@ -72,7 +74,6 @@ import com.example.ui.theme.PStoreTheme
 fun SettingsScreen(
     settings: SettingsUiState,
     selfAppState: AppItemUiState?,
-    hiddenApps: List<HiddenAppInfo>,
     totalAppsCount: Int,
     snackbarHostState: SnackbarHostState?,
     showBackButton: Boolean,
@@ -84,8 +85,9 @@ fun SettingsScreen(
     onToggleNotifications: (Boolean) -> Unit,
     onSaveGitHubToken: (String) -> Unit,
     onClearGitHubToken: () -> Unit,
-    onUnhideApp: (HiddenAppInfo) -> Unit,
     onCopyAllAppsInfo: () -> Unit,
+    onOpenInstalledAppsPicker: () -> Unit,
+    onOpenHiddenApps: () -> Unit,
     onClearCache: () -> Unit,
     onCheckPStoreUpdate: () -> Unit,
     onInstallPStoreUpdate: (AppItemUiState) -> Unit,
@@ -462,100 +464,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. Hidden apps
-            item(key = "settings_hidden_apps") {
-                SettingsSectionHeader(text = stringResource(R.string.settings_section_hidden_apps))
-                Spacer(modifier = Modifier.height(8.dp))
-                Surface(
-                    shape = RoundedCornerShape(cardRadius),
-                    color = colors.card,
-                    border = cardBorder,
-                    shadowElevation = cardElevation,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (hiddenApps.isEmpty()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.VisibilityOff,
-                                contentDescription = null,
-                                tint = colors.secondaryText,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = stringResource(R.string.settings_hidden_apps_empty),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.secondaryText
-                            )
-                        }
-                    } else {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            hiddenApps.forEachIndexed { index, hidden ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = hidden.displayName,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = colors.primaryText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = hidden.fullRepoName,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.secondaryText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    OutlinedButton(
-                                        onClick = { onUnhideApp(hidden) },
-                                        shape = RoundedCornerShape(buttonRadius),
-                                        border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.5f)),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 44.dp)
-                                            .testTag("unhide_app_${hidden.repoKey}")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Visibility,
-                                            contentDescription = null,
-                                            tint = colors.accent,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = stringResource(R.string.action_unhide),
-                                            color = colors.accent,
-                                            style = MaterialTheme.typography.labelLarge
-                                        )
-                                    }
-                                }
-                                if (index < hiddenApps.lastIndex) {
-                                    HorizontalDivider(
-                                        color = colors.divider,
-                                        modifier = Modifier.padding(horizontal = 16.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 5. Copy all apps info & Download Cache
+            // 4. Copy all apps info & Download Cache
             item(key = "settings_tools") {
                 SettingsSectionHeader(text = stringResource(R.string.settings_section_tools))
                 Spacer(modifier = Modifier.height(8.dp))
@@ -602,7 +511,54 @@ fun SettingsScreen(
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
+                        HorizontalDivider(color = colors.divider)
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 54.dp)
+                                .clickable(onClick = onOpenInstalledAppsPicker)
+                                .padding(vertical = 8.dp)
+                                .testTag("settings_add_from_installed_row")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Apps,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.settings_add_from_installed),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.primaryText
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.settings_add_from_installed_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.secondaryText
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = colors.secondaryText,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
                         HorizontalDivider(color = colors.divider)
                         Spacer(modifier = Modifier.height(14.dp))
 
@@ -650,7 +606,56 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. About P Store & Check for P Store update
+            // 5. Hidden apps
+            item(key = "settings_hidden_apps") {
+                SettingsSectionHeader(text = stringResource(R.string.settings_section_hidden_apps))
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    onClick = onOpenHiddenApps,
+                    shape = RoundedCornerShape(cardRadius),
+                    color = colors.card,
+                    border = cardBorder,
+                    shadowElevation = cardElevation,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_hidden_apps_row")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VisibilityOff,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = stringResource(R.string.settings_hidden_apps_count, settings.hiddenApps.size),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.primaryText
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = colors.secondaryText,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            // 6. About P Store & Check for P Store update
             item(key = "settings_about") {
                 SettingsSectionHeader(text = stringResource(R.string.settings_section_about))
                 Spacer(modifier = Modifier.height(8.dp))
@@ -694,8 +699,32 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(14.dp))
 
                         if (selfAppState != null && selfAppState.updateAvailable && selfAppState.latestRelease != null) {
+                            val selfAction = selfAppState.actionState
+                            val selfButtonText = when (selfAction) {
+                                is com.example.model.AppActionState.Queued ->
+                                    stringResource(R.string.queue_state_queued, selfAction.position)
+                                is com.example.model.AppActionState.Downloading -> {
+                                    val pct = (selfAction.progress * 100f).toInt().coerceIn(0, 100)
+                                    stringResource(R.string.queue_state_downloading_pct, pct)
+                                }
+                                is com.example.model.AppActionState.Verifying ->
+                                    stringResource(R.string.status_verifying)
+                                is com.example.model.AppActionState.WaitingForInstallConfirmation ->
+                                    stringResource(R.string.action_tap_to_install)
+                                is com.example.model.AppActionState.Installing ->
+                                    stringResource(R.string.status_installing)
+                                else -> stringResource(
+                                    R.string.settings_pstore_update_ready,
+                                    selfAppState.latestRelease.displayVersion
+                                )
+                            }
+                            val selfButtonEnabled = selfAction !is com.example.model.AppActionState.Queued &&
+                                selfAction !is com.example.model.AppActionState.Downloading &&
+                                selfAction !is com.example.model.AppActionState.Verifying &&
+                                selfAction !is com.example.model.AppActionState.Installing
                             Button(
                                 onClick = { onInstallPStoreUpdate(selfAppState) },
+                                enabled = selfButtonEnabled,
                                 shape = RoundedCornerShape(buttonRadius),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = colors.accent,
@@ -703,14 +732,11 @@ fun SettingsScreen(
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 46.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("install_pstore_update_button")
                             ) {
                                 Text(
-                                    text = stringResource(
-                                        R.string.settings_pstore_update_ready,
-                                        selfAppState.latestRelease.displayVersion
-                                    ),
+                                    text = selfButtonText,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
@@ -723,7 +749,7 @@ fun SettingsScreen(
                             border = BorderStroke(1.dp, colors.cardBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 46.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("check_pstore_update_button")
                         ) {
                             Icon(

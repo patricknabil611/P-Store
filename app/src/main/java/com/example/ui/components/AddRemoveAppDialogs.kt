@@ -13,25 +13,36 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -45,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -66,11 +78,13 @@ fun AddAppDialog(
         colorPreset: BrandColorPreset,
         iconType: AppIconType
     ) -> String?,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    initialDisplayName: String = "",
+    initialPackageName: String = ""
 ) {
     val colors = PStoreTheme.colors
-    var displayName by rememberSaveable { mutableStateOf("") }
-    var packageName by rememberSaveable { mutableStateOf("") }
+    var displayName by rememberSaveable(initialDisplayName) { mutableStateOf(initialDisplayName) }
+    var packageName by rememberSaveable(initialPackageName) { mutableStateOf(initialPackageName) }
     var githubRepo by rememberSaveable { mutableStateOf("") }
     var selectedColorIndex by rememberSaveable { mutableIntStateOf(0) }
     var selectedIconIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -300,21 +314,24 @@ fun AddAppDialog(
 }
 
 /**
- * Confirmation dialog before hiding an app from P Store.
+ * Confirmation dialog before removing a manually-added app from P Store,
+ * with an opt-in checkbox to also uninstall it from the phone.
  */
 @Composable
-fun HideAppConfirmDialog(
+fun RemoveManualAppDialog(
     item: AppItemUiState,
-    onConfirmHide: () -> Unit,
+    onConfirmRemove: (alsoUninstall: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = PStoreTheme.colors
+    var alsoUninstall by rememberSaveable(item.id) { mutableStateOf(false) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.card,
         icon = {
             Icon(
-                imageVector = Icons.Rounded.VisibilityOff,
+                imageVector = Icons.Default.DeleteOutline,
                 contentDescription = null,
                 tint = colors.error,
                 modifier = Modifier.size(28.dp)
@@ -322,22 +339,47 @@ fun HideAppConfirmDialog(
         },
         title = {
             Text(
-                text = stringResource(R.string.hide_app_title, item.catalogApp.displayName),
+                text = stringResource(R.string.remove_manual_app_title, item.catalogApp.displayName),
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.primaryText
             )
         },
         text = {
-            Text(
-                text = stringResource(R.string.hide_app_message, item.catalogApp.displayName),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.secondaryText
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(
+                        role = Role.Checkbox,
+                        onClick = { alsoUninstall = !alsoUninstall }
+                    )
+                    .padding(vertical = 4.dp)
+                    .testTag("remove_also_uninstall_checkbox_row")
+            ) {
+                Checkbox(
+                    checked = alsoUninstall,
+                    onCheckedChange = null,
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = colors.accent,
+                        uncheckedColor = colors.secondaryText,
+                        checkmarkColor = colors.onAccent
+                    ),
+                    modifier = Modifier.testTag("remove_also_uninstall_checkbox")
+                )
+                Spacer(modifier = Modifier.size(10.dp))
+                Text(
+                    text = stringResource(R.string.remove_also_uninstall),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.primaryText
+                )
+            }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    onConfirmHide()
+                    onConfirmRemove(alsoUninstall)
                     onDismiss()
                 },
                 shape = RoundedCornerShape(14.dp),
@@ -347,9 +389,9 @@ fun HideAppConfirmDialog(
                 ),
                 modifier = Modifier
                     .heightIn(min = 44.dp)
-                    .testTag("confirm_hide_app_button")
+                    .testTag("confirm_remove_app_button")
             ) {
-                Text(stringResource(R.string.action_hide), fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.action_remove), fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
@@ -357,10 +399,230 @@ fun HideAppConfirmDialog(
                 onClick = onDismiss,
                 modifier = Modifier
                     .heightIn(min = 44.dp)
-                    .testTag("cancel_hide_app_button")
+                    .testTag("cancel_remove_app_button")
             ) {
                 Text(stringResource(R.string.action_cancel), color = colors.secondaryText)
             }
         }
     )
+}
+
+/**
+ * Dialog for editing and overriding an app's detected package name from the detail screen.
+ */
+@Composable
+fun EditPackageNameDialog(
+    currentPackageName: String,
+    onSave: (String) -> String?,
+    onDismiss: () -> Unit
+) {
+    val colors = PStoreTheme.colors
+    var packageName by rememberSaveable(currentPackageName) { mutableStateOf(currentPackageName) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.card,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.Edit,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(26.dp)
+            )
+        },
+        title = {
+            Text(
+                text = stringResource(R.string.edit_package_name_title),
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.primaryText
+            )
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = packageName,
+                    onValueChange = {
+                        packageName = it
+                        errorMessage = null
+                    },
+                    label = { Text(stringResource(R.string.info_package_name)) },
+                    placeholder = {
+                        Text(
+                            text = stringResource(R.string.edit_package_name_hint),
+                            color = colors.secondaryText
+                        )
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_package_name_input")
+                )
+
+                if (errorMessage != null) {
+                    Text(
+                        text = errorMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.error,
+                        modifier = Modifier.testTag("edit_package_name_error")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val err = onSave(packageName)
+                    if (err == null) {
+                        onDismiss()
+                    } else {
+                        errorMessage = err
+                    }
+                },
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.accent,
+                    contentColor = colors.onAccent
+                ),
+                modifier = Modifier
+                    .heightIn(min = 44.dp)
+                    .testTag("save_package_name_button")
+            ) {
+                Text(stringResource(R.string.action_save), fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .heightIn(min = 44.dp)
+                    .testTag("cancel_edit_package_button")
+            ) {
+                Text(stringResource(R.string.action_cancel), color = colors.secondaryText)
+            }
+        }
+    )
+}
+
+/**
+ * Small bottom sheet shown when tapping the "+" button to choose between
+ * adding by GitHub link or picking from installed apps on this phone.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AddAppOptionsSheet(
+    onAddFromGitHubLink: () -> Unit,
+    onPickFromInstalledApps: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = PStoreTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.card,
+        contentColor = colors.primaryText
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, bottom = 24.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.add_option_sheet_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.primaryText,
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = colors.background,
+                border = BorderStroke(1.dp, colors.cardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 60.dp)
+                            .clickable {
+                                onDismiss()
+                                onAddFromGitHubLink()
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .testTag("add_option_github_link")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Link,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.add_option_github_link),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primaryText
+                            )
+                            Text(
+                                text = stringResource(R.string.add_option_github_link_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.secondaryText
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        color = colors.divider,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 60.dp)
+                            .clickable {
+                                onDismiss()
+                                onPickFromInstalledApps()
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .testTag("add_option_installed_apps")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Apps,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.add_option_installed_apps),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primaryText
+                            )
+                            Text(
+                                text = stringResource(R.string.add_option_installed_apps_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.secondaryText
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

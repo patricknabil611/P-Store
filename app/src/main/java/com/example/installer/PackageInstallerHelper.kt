@@ -15,12 +15,19 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.zip.ZipFile
 
 data class ApkArchiveDetails(
     val packageName: String,
     val versionName: String?,
     val versionCode: Long
 )
+
+sealed interface ApkVerificationResult {
+    data class Valid(val details: ApkArchiveDetails) : ApkVerificationResult
+    data class Invalid(val reason: String) : ApkVerificationResult
+    data class PackageMismatch(val expected: String, val actual: String) : ApkVerificationResult
+}
 
 class PackageInstallerHelper(private val context: Context) {
 
@@ -70,12 +77,91 @@ class PackageInstallerHelper(private val context: Context) {
         }
     }
 
+    /**
+     * Checks that the downloaded APK file exists, is complete (matches [expectedSize] when > 0),
+     * is a valid readable APK archive containing AndroidManifest.xml, and matches [expectedPackageName]
+     * if one is already known.
+     */
+    fun verifyApkFile(
+        apkFile: File,
+        expectedPackageName: String,
+        expectedSize: Long = 0L
+    ): ApkVerificationResult {
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            return ApkVerificationResult.Invalid("APK file is missing or empty")
+        }
+        if (expectedSize > 0L && apkFile.length() != expectedSize) {
+            return ApkVerificationResult.Invalid("Downloaded APK is incomplete")
+        }
+        val hasManifest = try {
+            ZipFile(apkFile).use { zip ->
+                zip.getEntry("AndroidManifest.xml") != null
+            }
+        } catch (_: Exception) {
+            false
+        }
+        if (!hasManifest) {
+            return ApkVerificationResult.Invalid("Downloaded APK is invalid or corrupt")
+        }
+
+        val details = readApkDetails(apkFile)
+        if (details == null || details.packageName.isBlank()) {
+            return ApkVerificationResult.Invalid("Downloaded APK is invalid or corrupt")
+        }
+        if (expectedPackageName.isNotBlank() && details.packageName != expectedPackageName) {
+            return ApkVerificationResult.PackageMismatch(
+                expected = expectedPackageName,
+                actual = details.packageName
+            )
+        }
+        return ApkVerificationResult.Valid(details)
+    }
+
+    fun getSessionInfo(sessionId: Int): PackageInstaller.SessionInfo? {
+        if (sessionId < 0) return null
+        return try {
+            context.packageManager.packageInstaller.getSessionInfo(sessionId)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun abandonSession(sessionId: Int) {
+        if (sessionId < 0) return
+        try {
+            context.packageManager.packageInstaller.abandonSession(sessionId)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun registerSessionCallback(callback: PackageInstaller.SessionCallback) {
+        try {
+            context.packageManager.packageInstaller.registerSessionCallback(callback)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun unregisterSessionCallback(callback: PackageInstaller.SessionCallback) {
+        try {
+            context.packageManager.packageInstaller.unregisterSessionCallback(callback)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Creates and commits a [PackageInstaller] session, returning its `sessionId`.
+     * On Android 12+ (API 31+), requests user-action-not-required for updates so Android can
+     * install silently where permitted, and falls back to [PackageInstaller.STATUS_PENDING_USER_ACTION]
+     * whenever the system requires user confirmation.
+     */
     suspend fun installApk(
         apkFile: File,
+        repoKey: String,
         appName: String,
         expectedPackageName: String,
-        targetVersion: String
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+        targetVersion: String,
+        isUpdate: Boolean
+    ): Result<Int> = withContext(Dispatchers.IO) {
         if (!apkFile.exists()) {
             return@withContext Result.failure(IllegalStateException("APK file not found"))
         }
@@ -83,8 +169,17 @@ class PackageInstallerHelper(private val context: Context) {
         val packageInstaller = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(expectedPackageName)
+            setSize(apkFile.length())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                setInstallReason(PackageManager.INSTALL_REASON_USER)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_UNSPECIFIED)
+                val actionPolicy = if (isUpdate) {
+                    PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
+                } else {
+                    PackageInstaller.SessionParams.USER_ACTION_UNSPECIFIED
+                }
+                setRequireUserAction(actionPolicy)
             }
         }
 
@@ -103,6 +198,8 @@ class PackageInstallerHelper(private val context: Context) {
 
             val intent = Intent(context, InstallResultReceiver::class.java).apply {
                 action = InstallResultReceiver.ACTION_INSTALL_STATUS
+                putExtra(InstallResultReceiver.EXTRA_REPO_KEY, repoKey)
+                putExtra(InstallResultReceiver.EXTRA_SESSION_ID, sessionId)
                 putExtra(InstallResultReceiver.EXTRA_PACKAGE_NAME, expectedPackageName)
                 putExtra(InstallResultReceiver.EXTRA_APP_NAME, appName)
                 putExtra(InstallResultReceiver.EXTRA_TARGET_VERSION, targetVersion)
@@ -124,12 +221,10 @@ class PackageInstallerHelper(private val context: Context) {
 
             session.commit(pendingIntent.intentSender)
             session.close()
-            Result.success(Unit)
+            Result.success(sessionId)
         } catch (e: Exception) {
             if (sessionId != -1) {
-                try {
-                    packageInstaller.abandonSession(sessionId)
-                } catch (_: Exception) {}
+                abandonSession(sessionId)
             }
             Result.failure(e)
         }

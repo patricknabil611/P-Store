@@ -16,7 +16,13 @@ data class GitHubRepoDto(
     @Json(name = "fork") val fork: Boolean = false,
     @Json(name = "archived") val archived: Boolean = false,
     @Json(name = "default_branch") val defaultBranch: String = "main",
+    @Json(name = "stargazers_count") val stargazersCount: Int = 0,
     @Json(name = "owner") val owner: GitHubRepoOwnerDto? = null
+)
+
+@JsonClass(generateAdapter = false)
+data class GitHubSearchReposResponseDto(
+    @Json(name = "items") val items: List<GitHubRepoDto> = emptyList()
 )
 
 /**

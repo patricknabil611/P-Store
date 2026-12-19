@@ -41,6 +41,18 @@ data class BrandColorPreset(
     val darkTileTint: Long
 )
 
+enum class PackageNameSource {
+    LEARNED,
+    P_STORE_JSON,
+    GRADLE,
+    APK;
+
+    companion object {
+        fun fromNameOrNull(name: String?): PackageNameSource? =
+            entries.firstOrNull { it.name.equals(name?.trim(), ignoreCase = true) }
+    }
+}
+
 /**
  * Represents an app discovered from GitHub Releases (or P Store itself for self-update).
  */
@@ -57,7 +69,9 @@ data class CatalogApp(
     val iconUrl: String? = null,
     val firstDiscoveredAtMillis: Long = 0L,
     val showInLauncher: Boolean = true,
-    val isSelf: Boolean = false
+    val isSelf: Boolean = false,
+    val isManual: Boolean = false,
+    val packageNameSource: PackageNameSource? = null
 ) {
     val fullRepoName: String
         get() = "$githubOwner/$githubRepo"
@@ -118,6 +132,14 @@ object AppCatalog {
 
     fun preSeededPackageForRepo(repoName: String): String? =
         preSeededPackageNames[repoName.trim().lowercase()]
+
+    fun isSelfRepoName(repoName: String): Boolean {
+        val normalized = repoName.trim().lowercase()
+            .replace("-", "")
+            .replace("_", "")
+            .replace(" ", "")
+        return normalized == "pstore"
+    }
 
     fun formatRepoDisplayName(repoName: String): String =
         repoName.trim()

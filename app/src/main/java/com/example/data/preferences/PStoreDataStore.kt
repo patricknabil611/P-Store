@@ -11,14 +11,18 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.catalog.AppIconType
 import com.example.catalog.CatalogApp
+import com.example.catalog.PackageNameSource
 import com.example.data.api.model.GitHubRepoDto
 import com.example.data.security.TokenCryptoManager
 import com.example.model.AutoUpdateMode
+import com.example.model.CachedRepoLookupRecord
 import com.example.model.CheckIntervalHours
+import com.example.model.GitHubRepoCandidate
 import com.example.model.NetworkPreference
 import com.example.model.RecentUpdateRecord
 import com.example.model.ReleaseInfo
 import com.example.model.ThemeMode
+import com.example.model.UpdateQueueItem
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -44,11 +48,12 @@ data class CachedCatalogAppRecord(
     val iconName: String = AppIconType.INITIALS.name,
     val description: String = "",
     val iconUrl: String? = null,
-    val firstDiscoveredAtMillis: Long = 0L
+    val firstDiscoveredAtMillis: Long = 0L,
+    val packageNameSource: String? = null
 ) {
     val repoKey: String get() = "$githubOwner/$githubRepo".lowercase()
 
-    fun toCatalogApp(): CatalogApp = CatalogApp(
+    fun toCatalogApp(isManual: Boolean = false): CatalogApp = CatalogApp(
         displayName = displayName,
         packageName = packageName,
         githubOwner = githubOwner,
@@ -61,7 +66,9 @@ data class CachedCatalogAppRecord(
         iconUrl = iconUrl,
         firstDiscoveredAtMillis = firstDiscoveredAtMillis,
         showInLauncher = true,
-        isSelf = false
+        isSelf = false,
+        isManual = isManual,
+        packageNameSource = PackageNameSource.fromNameOrNull(packageNameSource)
     )
 
     companion object {
@@ -76,7 +83,8 @@ data class CachedCatalogAppRecord(
             iconName = app.icon.name,
             description = app.description,
             iconUrl = app.iconUrl,
-            firstDiscoveredAtMillis = app.firstDiscoveredAtMillis
+            firstDiscoveredAtMillis = app.firstDiscoveredAtMillis,
+            packageNameSource = app.packageNameSource?.name
         )
     }
 }
@@ -102,7 +110,12 @@ class PStoreDataStore(private val context: Context) {
         val KEY_HAS_INITIAL_DISCOVERY = booleanPreferencesKey("has_initial_discovery")
         val KEY_LAST_CATALOG_REFRESH_TIME = longPreferencesKey("last_catalog_refresh_time")
         val KEY_LEARNED_PACKAGES_JSON = stringPreferencesKey("learned_packages_json")
+        val KEY_PACKAGE_SOURCES_JSON = stringPreferencesKey("package_sources_json")
+        val KEY_REPO_LOOKUP_CACHE_JSON = stringPreferencesKey("repo_lookup_cache_json")
+        val KEY_UPDATE_QUEUE_JSON = stringPreferencesKey("update_queue_json")
 
+        const val REPO_LOOKUP_CACHE_TTL_MS = 24L * 60L * 60L * 1000L
+        private const val MAX_REPO_LOOKUP_CACHE_ENTRIES = 100
         private const val MAX_RECENT_UPDATES = 20
 
         private val moshi: Moshi by lazy {
@@ -126,6 +139,20 @@ class PStoreDataStore(private val context: Context) {
         private val stringMapAdapter by lazy {
             moshi.adapter<Map<String, String>>(
                 Types.newParameterizedType(Map::class.java, String::class.java, String::class.java)
+            )
+        }
+        private val repoLookupCacheAdapter by lazy {
+            moshi.adapter<Map<String, CachedRepoLookupRecord>>(
+                Types.newParameterizedType(
+                    Map::class.java,
+                    String::class.java,
+                    CachedRepoLookupRecord::class.java
+                )
+            )
+        }
+        private val updateQueueAdapter by lazy {
+            moshi.adapter<List<UpdateQueueItem>>(
+                Types.newParameterizedType(List::class.java, UpdateQueueItem::class.java)
             )
         }
 
@@ -207,6 +234,15 @@ class PStoreDataStore(private val context: Context) {
 
     val hiddenRepoKeys: Flow<Set<String>> = context.pStoreDataStore.data.map { prefs ->
         prefs[KEY_HIDDEN_REPOS].orEmpty()
+    }
+
+    val discoveredCatalog: Flow<List<CachedCatalogAppRecord>> = context.pStoreDataStore.data.map { prefs ->
+        val raw = prefs[KEY_DISCOVERED_CATALOG_JSON] ?: return@map emptyList()
+        try {
+            catalogRecordsAdapter.fromJson(raw).orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
@@ -372,6 +408,12 @@ class PStoreDataStore(private val context: Context) {
         }
     }
 
+    suspend fun unhideAllRepos() {
+        context.pStoreDataStore.edit { prefs ->
+            prefs.remove(KEY_HIDDEN_REPOS)
+        }
+    }
+
     // ---- Learned Repo -> PackageName mapping (persisted permanently after APK download) ----
 
     suspend fun getLearnedPackageNamesOnce(): Map<String, String> {
@@ -384,7 +426,26 @@ class PStoreDataStore(private val context: Context) {
         }
     }
 
-    suspend fun saveLearnedPackageName(repoKey: String, packageName: String) {
+    suspend fun getPackageSourcesOnce(): Map<String, PackageNameSource> {
+        val prefs = context.pStoreDataStore.data.first()
+        val raw = prefs[KEY_PACKAGE_SOURCES_JSON] ?: return emptyMap()
+        return try {
+            stringMapAdapter.fromJson(raw)
+                .orEmpty()
+                .mapNotNull { (key, value) ->
+                    PackageNameSource.fromNameOrNull(value)?.let { key.lowercase() to it }
+                }
+                .toMap()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    suspend fun saveLearnedPackageName(
+        repoKey: String,
+        packageName: String,
+        source: PackageNameSource? = null
+    ) {
         val key = repoKey.trim().lowercase()
         val pkg = packageName.trim()
         if (key.isEmpty() || pkg.isEmpty()) return
@@ -396,6 +457,16 @@ class PStoreDataStore(private val context: Context) {
             }
             val updated = current.toMutableMap().apply { put(key, pkg) }
             prefs[KEY_LEARNED_PACKAGES_JSON] = stringMapAdapter.toJson(updated)
+
+            if (source != null) {
+                val currentSources = try {
+                    prefs[KEY_PACKAGE_SOURCES_JSON]?.let { stringMapAdapter.fromJson(it) }.orEmpty()
+                } catch (_: Exception) {
+                    emptyMap()
+                }
+                val updatedSources = currentSources.toMutableMap().apply { put(key, source.name) }
+                prefs[KEY_PACKAGE_SOURCES_JSON] = stringMapAdapter.toJson(updatedSources)
+            }
         }
     }
 
@@ -492,6 +563,84 @@ class PStoreDataStore(private val context: Context) {
         context.pStoreDataStore.edit { prefs ->
             prefs.remove(installedTagKey(packageName))
             prefs.remove(installedUpdateTimeKey(packageName))
+        }
+    }
+
+    // ---- 24-hour Installed App -> GitHub Repo Lookup Cache ----
+
+    suspend fun getCachedRepoLookupOnce(
+        packageName: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): CachedRepoLookupRecord? {
+        val key = packageName.trim().lowercase()
+        if (key.isEmpty()) return null
+        val prefs = context.pStoreDataStore.data.first()
+        val raw = prefs[KEY_REPO_LOOKUP_CACHE_JSON] ?: return null
+        val map = try {
+            repoLookupCacheAdapter.fromJson(raw).orEmpty()
+        } catch (_: Exception) {
+            return null
+        }
+        val entry = map[key] ?: return null
+        return if (nowMillis - entry.cachedAtMillis < REPO_LOOKUP_CACHE_TTL_MS) {
+            entry
+        } else {
+            null
+        }
+    }
+
+    suspend fun saveCachedRepoLookup(
+        packageName: String,
+        candidates: List<GitHubRepoCandidate>,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        val key = packageName.trim().lowercase()
+        if (key.isEmpty()) return
+        context.pStoreDataStore.edit { prefs ->
+            val existing = try {
+                prefs[KEY_REPO_LOOKUP_CACHE_JSON]?.let { repoLookupCacheAdapter.fromJson(it) }.orEmpty()
+            } catch (_: Exception) {
+                emptyMap()
+            }
+            val freshEntries = existing
+                .filterValues { nowMillis - it.cachedAtMillis < REPO_LOOKUP_CACHE_TTL_MS }
+                .toMutableMap()
+            freshEntries[key] = CachedRepoLookupRecord(
+                packageName = key,
+                cachedAtMillis = nowMillis,
+                candidates = candidates
+            )
+            val pruned = if (freshEntries.size > MAX_REPO_LOOKUP_CACHE_ENTRIES) {
+                freshEntries.entries
+                    .sortedByDescending { it.value.cachedAtMillis }
+                    .take(MAX_REPO_LOOKUP_CACHE_ENTRIES)
+                    .associate { it.key to it.value }
+            } else {
+                freshEntries
+            }
+            prefs[KEY_REPO_LOOKUP_CACHE_JSON] = repoLookupCacheAdapter.toJson(pruned)
+        }
+    }
+
+    // ---- Persistent Update Queue ----
+
+    suspend fun getUpdateQueueOnce(): List<UpdateQueueItem> {
+        val prefs = context.pStoreDataStore.data.first()
+        val raw = prefs[KEY_UPDATE_QUEUE_JSON] ?: return emptyList()
+        return try {
+            updateQueueAdapter.fromJson(raw).orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun saveUpdateQueue(items: List<UpdateQueueItem>) {
+        context.pStoreDataStore.edit { prefs ->
+            if (items.isEmpty()) {
+                prefs.remove(KEY_UPDATE_QUEUE_JSON)
+            } else {
+                prefs[KEY_UPDATE_QUEUE_JSON] = updateQueueAdapter.toJson(items)
+            }
         }
     }
 }

@@ -8,14 +8,13 @@ import androidx.core.content.pm.PackageInfoCompat
 import com.example.catalog.AppCatalog
 import com.example.catalog.AppIconType
 import com.example.catalog.CatalogApp
+import com.example.catalog.PackageNameSource
 import com.example.data.api.GitHubApiClient
 import com.example.data.api.LatestReleaseFetchResult
 import com.example.data.api.ReposFetchResult
+import com.example.data.api.model.GitHubRepoDto
 import com.example.data.preferences.CachedCatalogAppRecord
 import com.example.data.preferences.PStoreDataStore
-import com.example.installer.ApkArchiveDetails
-import com.example.installer.ApkDownloadManager
-import com.example.installer.PackageInstallerHelper
 import com.example.model.AppInstallStatus
 import com.example.model.AutoUpdateMode
 import com.example.model.CheckIntervalHours
@@ -26,10 +25,8 @@ import com.example.model.ReleaseInfo
 import com.example.model.ReleaseStatus
 import com.example.model.ThemeMode
 import com.example.util.VersionComparator
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.withContext
-import java.io.File
+import kotlinx.coroutines.flow.combine
 
 data class InstalledPackageInfo(
     val isInstalled: Boolean,
@@ -46,17 +43,21 @@ data class DiscoveryResult(
     val visibleApps: List<CatalogApp>,
     val releasesByRepoKey: Map<String, ReleaseInfo>,
     val newlyDiscoveredApps: List<CatalogApp>,
+    val releaseErrorsByRepoKey: Map<String, ReleaseStatus> = emptyMap(),
     val rateLimitResetEpochSeconds: Long? = null,
     val isOffline: Boolean = false,
     val anySuccess: Boolean = false
 )
 
+data class DetectedPackageResult(
+    val packageName: String,
+    val source: PackageNameSource
+)
+
 class PStoreRepository(
     private val context: Context,
     private val apiClient: GitHubApiClient = GitHubApiClient(),
-    val dataStore: PStoreDataStore = PStoreDataStore(context),
-    val downloadManager: ApkDownloadManager = ApkDownloadManager(context),
-    val installerHelper: PackageInstallerHelper = PackageInstallerHelper(context)
+    val dataStore: PStoreDataStore = PStoreDataStore(context)
 ) {
 
     val themeMode: Flow<ThemeMode> = dataStore.themeMode
@@ -68,49 +69,33 @@ class PStoreRepository(
     val lastCheckedAtMillis: Flow<Long> = dataStore.lastCheckedAtMillis
     val recentUpdates: Flow<List<RecentUpdateRecord>> = dataStore.recentUpdates
     val hiddenRepoKeys: Flow<Set<String>> = dataStore.hiddenRepoKeys
+    val hiddenApps: Flow<List<HiddenAppInfo>> = combine(
+        dataStore.hiddenRepoKeys,
+        dataStore.discoveredCatalog
+    ) { hiddenKeys, discoveredRecords ->
+        buildHiddenApps(hiddenKeys, discoveredRecords)
+    }
 
     /**
-     * Returns the cached catalog combining discovered GitHub apps, manually added apps,
-     * and P Store itself (isSelf = true). Excludes hidden repos unless [includeHidden] is true.
+     * Returns the cached catalog combining visible discovered GitHub apps, manually added apps,
+     * and P Store itself (isSelf = true), excluding any hidden repos.
      */
-    suspend fun getCatalogApps(includeHidden: Boolean = false): List<CatalogApp> {
-        val hiddenRepos = if (includeHidden) emptySet() else dataStore.getHiddenReposOnce()
+    suspend fun getCatalogApps(): List<CatalogApp> {
         val learnedPackages = dataStore.getLearnedPackageNamesOnce()
+        val packageSources = dataStore.getPackageSourcesOnce()
         val discoveredRecords = dataStore.getDiscoveredCatalogOnce()
         val customRecords = dataStore.getCustomAppsOnce()
+        val hiddenKeys = dataStore.getHiddenReposOnce()
+        val selfApp = resolveSelfApp(dataStore.getCachedUserReposOnce())
 
         return mergeCatalogApps(
             discoveredRecords = discoveredRecords,
             customRecords = customRecords,
-            hiddenRepos = hiddenRepos,
-            learnedPackages = learnedPackages
+            learnedPackages = learnedPackages,
+            packageSources = packageSources,
+            hiddenRepoKeys = hiddenKeys,
+            selfApp = selfApp
         )
-    }
-
-    suspend fun getHiddenApps(): List<HiddenAppInfo> {
-        val hiddenKeys = dataStore.getHiddenReposOnce()
-        if (hiddenKeys.isEmpty()) return emptyList()
-
-        val allRecords = (dataStore.getDiscoveredCatalogOnce() + dataStore.getCustomAppsOnce())
-            .associateBy { it.repoKey }
-
-        return hiddenKeys.sorted().map { key ->
-            val record = allRecords[key]
-            if (record != null) {
-                HiddenAppInfo(
-                    repoKey = key,
-                    displayName = record.displayName,
-                    fullRepoName = "${record.githubOwner}/${record.githubRepo}"
-                )
-            } else {
-                val repoPart = key.substringAfter('/', key)
-                HiddenAppInfo(
-                    repoKey = key,
-                    displayName = AppCatalog.formatRepoDisplayName(repoPart),
-                    fullRepoName = key
-                )
-            }
-        }
     }
 
     /**
@@ -121,10 +106,13 @@ class PStoreRepository(
      */
     suspend fun discoverAppsFromGitHub(): DiscoveryResult {
         val token = dataStore.getGitHubTokenOnce()
-        val hiddenRepos = dataStore.getHiddenReposOnce()
         val learnedPackages = dataStore.getLearnedPackageNamesOnce()
+        val packageSources = dataStore.getPackageSourcesOnce()
         val previousDiscovered = dataStore.getDiscoveredCatalogOnce()
         val customRecords = dataStore.getCustomAppsOnce()
+        val hiddenKeys = dataStore.getHiddenReposOnce()
+            .map { it.trim().lowercase() }
+            .toSet()
         val hasCompletedInitialDiscovery = dataStore.hasCompletedInitialDiscoveryOnce()
         val cachedUserRepos = dataStore.getCachedUserReposOnce()
         val cachedReposETag = if (cachedUserRepos.isNotEmpty()) dataStore.getUserReposETagOnce() else null
@@ -144,7 +132,8 @@ class PStoreRepository(
                 cachedUserRepos
             }
             is ReposFetchResult.RateLimited -> {
-                val cachedApps = mergeCatalogApps(previousDiscovered, customRecords, hiddenRepos, learnedPackages)
+                val selfApp = resolveSelfApp(cachedUserRepos)
+                val cachedApps = mergeCatalogApps(previousDiscovered, customRecords, learnedPackages, packageSources, hiddenKeys, selfApp)
                 val cachedReleases = loadCachedReleasesFor(cachedApps)
                 return DiscoveryResult(
                     visibleApps = cachedApps,
@@ -156,7 +145,8 @@ class PStoreRepository(
                 )
             }
             is ReposFetchResult.NoInternet -> {
-                val cachedApps = mergeCatalogApps(previousDiscovered, customRecords, hiddenRepos, learnedPackages)
+                val selfApp = resolveSelfApp(cachedUserRepos)
+                val cachedApps = mergeCatalogApps(previousDiscovered, customRecords, learnedPackages, packageSources, hiddenKeys, selfApp)
                 val cachedReleases = loadCachedReleasesFor(cachedApps)
                 return DiscoveryResult(
                     visibleApps = cachedApps,
@@ -168,7 +158,8 @@ class PStoreRepository(
                 )
             }
             is ReposFetchResult.Error -> {
-                val cachedApps = mergeCatalogApps(previousDiscovered, customRecords, hiddenRepos, learnedPackages)
+                val selfApp = resolveSelfApp(cachedUserRepos)
+                val cachedApps = mergeCatalogApps(previousDiscovered, customRecords, learnedPackages, packageSources, hiddenKeys, selfApp)
                 val cachedReleases = loadCachedReleasesFor(cachedApps)
                 return DiscoveryResult(
                     visibleApps = cachedApps,
@@ -181,16 +172,19 @@ class PStoreRepository(
             }
         }
 
+        val selfApp = resolveSelfApp(candidateRepos)
+
         val filteredRepos = candidateRepos.filter { repo ->
             repo.name.isNotBlank() &&
                 !repo.fork &&
                 !repo.archived &&
-                !repo.name.equals(AppCatalog.SELF_REPO_NAME, ignoreCase = true)
+                !AppCatalog.isSelfRepoName(repo.name)
         }
 
         val previousByKey = previousDiscovered.associateBy { it.repoKey }
         val discoveredRecords = mutableListOf<CachedCatalogAppRecord>()
         val releasesByKey = mutableMapOf<String, ReleaseInfo>()
+        val releaseErrorsByKey = mutableMapOf<String, ReleaseStatus>()
         val newlyDiscovered = mutableListOf<CatalogApp>()
 
         val now = System.currentTimeMillis()
@@ -204,6 +198,15 @@ class PStoreRepository(
             val repoName = repo.name.trim()
             val repoKey = "$owner/$repoName".lowercase()
             val previousRecord = previousByKey[repoKey]
+
+            // Skip update checks for hidden repos while preserving their cached metadata for Settings -> Hidden apps
+            if (repoKey in hiddenKeys) {
+                if (previousRecord != null) {
+                    discoveredRecords.add(previousRecord)
+                }
+                continue
+            }
+
             val cachedRelease = dataStore.getCachedReleaseOnce(owner, repoName)
 
             if (hitRateLimit) {
@@ -243,12 +246,13 @@ class PStoreRepository(
                         repoDescription = repo.description,
                         previousRecord = previousRecord,
                         learnedPackages = learnedPackages,
+                        packageSources = packageSources,
                         token = token,
                         hasCompletedInitialDiscovery = hasCompletedInitialDiscovery,
                         nowMillis = now
                     )
                     discoveredRecords.add(built.first)
-                    if (built.second && repoKey !in hiddenRepos) {
+                    if (built.second) {
                         newlyDiscovered.add(built.first.toCatalogApp())
                     }
                 }
@@ -264,12 +268,13 @@ class PStoreRepository(
                             repoDescription = repo.description,
                             previousRecord = previousRecord,
                             learnedPackages = learnedPackages,
+                            packageSources = packageSources,
                             token = token,
                             hasCompletedInitialDiscovery = hasCompletedInitialDiscovery,
                             nowMillis = now
                         )
                         discoveredRecords.add(built.first)
-                        if (built.second && repoKey !in hiddenRepos) {
+                        if (built.second) {
                             newlyDiscovered.add(built.first.toCatalogApp())
                         }
                     } else if (previousRecord != null) {
@@ -330,20 +335,29 @@ class PStoreRepository(
         // Refresh custom apps (if any aren't already in discovered) and P Store self-update
         val discoveredKeys = finalDiscovered.map { it.repoKey }.toSet()
         val extraAppsToCheck = customRecords
-            .filter { it.repoKey !in discoveredKeys && it.repoKey !in hiddenRepos }
-            .map { it.toCatalogApp() } + AppCatalog.selfApp
+            .filter { it.repoKey !in discoveredKeys && it.repoKey !in hiddenKeys }
+            .map { applyLearnedPackage(it, learnedPackages, packageSources).toCatalogApp(isManual = true) } + selfApp
 
         for (extraApp in extraAppsToCheck) {
-            val cachedRel = dataStore.getCachedReleaseOnce(extraApp.githubOwner, extraApp.githubRepo)
+            // Auto-detect packageName for manual apps that don't have one yet (never re-fetches once known)
+            if (extraApp.isManual && extraApp.packageName.isBlank() && !sawOffline) {
+                detectAndCachePackageName(extraApp)
+            }
+
+            val storageOwner = extraApp.githubOwner
+            val storageRepo = extraApp.githubRepo
+            val storageKey = extraApp.repoKey
+
+            val cachedRel = dataStore.getCachedReleaseOnce(storageOwner, storageRepo)
             if (hitRateLimit) {
                 if (cachedRel != null) {
-                    releasesByKey[extraApp.repoKey] = cachedRel
+                    releasesByKey[storageKey] = cachedRel
                 }
                 continue
             }
 
             val cachedETag = if (cachedRel != null) {
-                dataStore.getReleaseETagOnce(extraApp.githubOwner, extraApp.githubRepo)
+                dataStore.getReleaseETagOnce(storageOwner, storageRepo)
             } else {
                 null
             }
@@ -358,26 +372,42 @@ class PStoreRepository(
             when (relRes) {
                 is LatestReleaseFetchResult.Success -> {
                     anySuccess = true
-                    dataStore.saveCachedRelease(extraApp.githubOwner, extraApp.githubRepo, relRes.release, relRes.etag)
-                    releasesByKey[extraApp.repoKey] = relRes.release
+                    dataStore.saveCachedRelease(storageOwner, storageRepo, relRes.release, relRes.etag)
+                    releasesByKey[storageKey] = relRes.release
                 }
                 is LatestReleaseFetchResult.NotModified -> {
                     anySuccess = true
                     if (cachedRel != null) {
-                        releasesByKey[extraApp.repoKey] = cachedRel
+                        releasesByKey[storageKey] = cachedRel
                     }
                 }
                 is LatestReleaseFetchResult.RateLimited -> {
                     hitRateLimit = true
                     rateLimitReset = relRes.resetEpochSeconds ?: rateLimitReset
                     if (cachedRel != null) {
-                        releasesByKey[extraApp.repoKey] = cachedRel
+                        releasesByKey[storageKey] = cachedRel
                     }
                 }
-                else -> {
-                    if (cachedRel != null) {
-                        releasesByKey[extraApp.repoKey] = cachedRel
-                    }
+                is LatestReleaseFetchResult.NoRelease -> {
+                    if (cachedRel != null) releasesByKey[storageKey] = cachedRel
+                    else releaseErrorsByKey[storageKey] = ReleaseStatus.NoRelease(relRes.message)
+                }
+                is LatestReleaseFetchResult.NoApkAsset -> {
+                    if (cachedRel != null) releasesByKey[storageKey] = cachedRel
+                    else releaseErrorsByKey[storageKey] = ReleaseStatus.NoApkAsset(relRes.message)
+                }
+                is LatestReleaseFetchResult.RepoNotFound -> {
+                    if (cachedRel != null) releasesByKey[storageKey] = cachedRel
+                    else releaseErrorsByKey[storageKey] = ReleaseStatus.RepoNotFound(relRes.message)
+                }
+                is LatestReleaseFetchResult.NoInternet -> {
+                    sawOffline = true
+                    if (cachedRel != null) releasesByKey[storageKey] = cachedRel
+                    else releaseErrorsByKey[storageKey] = ReleaseStatus.NoInternet(relRes.message)
+                }
+                is LatestReleaseFetchResult.Error -> {
+                    if (cachedRel != null) releasesByKey[storageKey] = cachedRel
+                    else releaseErrorsByKey[storageKey] = ReleaseStatus.Error(relRes.message)
                 }
             }
         }
@@ -387,11 +417,22 @@ class PStoreRepository(
             dataStore.setLastCheckTime(now)
         }
 
-        val visibleApps = mergeCatalogApps(finalDiscovered, customRecords, hiddenRepos, learnedPackages)
+        val latestLearnedPackages = dataStore.getLearnedPackageNamesOnce()
+        val latestPackageSources = dataStore.getPackageSourcesOnce()
+        val latestCustomRecords = dataStore.getCustomAppsOnce()
+        val visibleApps = mergeCatalogApps(
+            discoveredRecords = finalDiscovered,
+            customRecords = latestCustomRecords,
+            learnedPackages = latestLearnedPackages,
+            packageSources = latestPackageSources,
+            hiddenRepoKeys = hiddenKeys,
+            selfApp = selfApp
+        )
         return DiscoveryResult(
             visibleApps = visibleApps,
             releasesByRepoKey = releasesByKey,
             newlyDiscoveredApps = newlyDiscovered,
+            releaseErrorsByRepoKey = releaseErrorsByKey,
             rateLimitResetEpochSeconds = rateLimitReset,
             isOffline = sawOffline && !anySuccess,
             anySuccess = anySuccess
@@ -409,6 +450,7 @@ class PStoreRepository(
         repoDescription: String?,
         previousRecord: CachedCatalogAppRecord?,
         learnedPackages: Map<String, String>,
+        packageSources: Map<String, PackageNameSource>,
         token: String?,
         hasCompletedInitialDiscovery: Boolean,
         nowMillis: Long
@@ -422,11 +464,43 @@ class PStoreRepository(
         val description = manifest?.description?.trim()?.takeIf { it.isNotEmpty() }
             ?: repoDescription?.trim().orEmpty()
 
-        val resolvedPackageName = manifest?.packageName?.trim()?.takeIf { AppCatalog.isValidPackageName(it) }
-            ?: learnedPackages[repoKey]?.takeIf { it.isNotBlank() }
-            ?: previousRecord?.packageName?.takeIf { it.isNotBlank() }
-            ?: AppCatalog.preSeededPackageForRepo(repoName)
-            ?: ""
+        // Resolution order: 1. Learned -> 2. PreSeeded -> 3. p-store.json -> (cached record) -> 4. Gradle
+        val learnedPkg = learnedPackages[repoKey]?.trim()?.takeIf { AppCatalog.isValidPackageName(it) }
+        val preSeededPkg = AppCatalog.preSeededPackageForRepo(repoName)?.takeIf { AppCatalog.isValidPackageName(it) }
+        val manifestPkg = manifest?.packageName?.trim()?.takeIf { AppCatalog.isValidPackageName(it) }
+        val previousPkg = previousRecord?.packageName?.trim()?.takeIf { AppCatalog.isValidPackageName(it) }
+
+        val (resolvedPackageName, resolvedSource) = when {
+            learnedPkg != null -> {
+                val src = packageSources[repoKey]
+                    ?: PackageNameSource.fromNameOrNull(previousRecord?.packageNameSource)
+                    ?: PackageNameSource.LEARNED
+                learnedPkg to src
+            }
+            preSeededPkg != null -> {
+                dataStore.saveLearnedPackageName(repoKey, preSeededPkg, PackageNameSource.LEARNED)
+                preSeededPkg to PackageNameSource.LEARNED
+            }
+            manifestPkg != null -> {
+                dataStore.saveLearnedPackageName(repoKey, manifestPkg, PackageNameSource.P_STORE_JSON)
+                manifestPkg to PackageNameSource.P_STORE_JSON
+            }
+            previousPkg != null -> {
+                val src = PackageNameSource.fromNameOrNull(previousRecord?.packageNameSource)
+                    ?: PackageNameSource.LEARNED
+                dataStore.saveLearnedPackageName(repoKey, previousPkg, src)
+                previousPkg to src
+            }
+            else -> {
+                val gradlePkg = apiClient.detectApplicationIdFromGradle(owner, repoName, defaultBranch, token)
+                if (gradlePkg != null) {
+                    dataStore.saveLearnedPackageName(repoKey, gradlePkg, PackageNameSource.GRADLE)
+                    gradlePkg to PackageNameSource.GRADLE
+                } else {
+                    "" to null
+                }
+            }
+        }
 
         val resolvedIconUrl = resolveManifestIconUrl(owner, repoName, defaultBranch, manifest?.icon)
         val colorPreset = AppCatalog.parseHexAccentColor(manifest?.accentColor)
@@ -450,7 +524,8 @@ class PStoreRepository(
             iconName = AppIconType.INITIALS.name,
             description = description,
             iconUrl = resolvedIconUrl,
-            firstDiscoveredAtMillis = firstDiscoveredAt
+            firstDiscoveredAtMillis = firstDiscoveredAt,
+            packageNameSource = resolvedSource?.name
         )
         return record to isNewAfterInitial
     }
@@ -472,39 +547,119 @@ class PStoreRepository(
         return "https://raw.githubusercontent.com/$owner/$repoName/$branch/$cleanPath"
     }
 
-    private fun mergeCatalogApps(
-        discoveredRecords: List<CachedCatalogAppRecord>,
-        customRecords: List<CachedCatalogAppRecord>,
-        hiddenRepos: Set<String>,
-        learnedPackages: Map<String, String>
-    ): List<CatalogApp> {
-        val discoveredByKey = discoveredRecords.associateBy { it.repoKey }
-
-        val visibleDiscovered = discoveredRecords
-            .filterNot { it.repoKey in hiddenRepos || it.repoKey == AppCatalog.selfApp.repoKey }
-            .map { record -> applyLearnedPackage(record, learnedPackages).toCatalogApp() }
-            .sortedBy { it.displayName.lowercase() }
-
-        val visibleCustom = customRecords
-            .filterNot {
-                it.repoKey in hiddenRepos ||
-                    it.repoKey == AppCatalog.selfApp.repoKey ||
-                    it.repoKey in discoveredByKey
-            }
-            .map { record -> applyLearnedPackage(record, learnedPackages).toCatalogApp() }
-            .sortedBy { it.displayName.lowercase() }
-
-        return visibleDiscovered + visibleCustom + AppCatalog.selfApp
+    private fun resolveSelfApp(cachedRepos: List<GitHubRepoDto>): CatalogApp {
+        val matched = cachedRepos.firstOrNull { repo ->
+            repo.name.isNotBlank() &&
+                !repo.fork &&
+                !repo.archived &&
+                AppCatalog.isSelfRepoName(repo.name)
+        }
+        return if (matched != null) {
+            AppCatalog.selfApp.copy(
+                githubOwner = matched.owner?.login?.takeIf { it.isNotBlank() } ?: AppCatalog.selfApp.githubOwner,
+                githubRepo = matched.name.trim(),
+                description = matched.description?.trim().orEmpty().ifBlank { AppCatalog.selfApp.description }
+            )
+        } else {
+            AppCatalog.selfApp
+        }
     }
 
-    private fun applyLearnedPackage(
-        record: CachedCatalogAppRecord,
-        learnedPackages: Map<String, String>
-    ): CachedCatalogAppRecord {
-        if (record.packageName.isNotBlank()) return record
-        val learned = learnedPackages[record.repoKey]
-            ?: AppCatalog.preSeededPackageForRepo(record.githubRepo)
-        return if (!learned.isNullOrBlank()) record.copy(packageName = learned) else record
+    companion object {
+        fun mergeCatalogApps(
+            discoveredRecords: List<CachedCatalogAppRecord>,
+            customRecords: List<CachedCatalogAppRecord>,
+            learnedPackages: Map<String, String>,
+            packageSources: Map<String, PackageNameSource> = emptyMap(),
+            hiddenRepoKeys: Set<String> = emptySet(),
+            selfApp: CatalogApp = AppCatalog.selfApp
+        ): List<CatalogApp> {
+            val normalizedHidden = hiddenRepoKeys.map { it.trim().lowercase() }.toSet()
+            val discoveredByKey = discoveredRecords.associateBy { it.repoKey }
+
+            val visibleDiscovered = discoveredRecords
+                .filterNot {
+                    it.repoKey == selfApp.repoKey ||
+                        AppCatalog.isSelfRepoName(it.githubRepo) ||
+                        it.repoKey in normalizedHidden
+                }
+                .map { record -> applyLearnedPackage(record, learnedPackages, packageSources).toCatalogApp(isManual = false) }
+                .sortedBy { it.displayName.lowercase() }
+
+            val visibleCustom = customRecords
+                .filterNot {
+                    it.repoKey == selfApp.repoKey ||
+                        AppCatalog.isSelfRepoName(it.githubRepo) ||
+                        it.repoKey in discoveredByKey ||
+                        it.repoKey in normalizedHidden
+                }
+                .map { record -> applyLearnedPackage(record, learnedPackages, packageSources).toCatalogApp(isManual = true) }
+                .sortedBy { it.displayName.lowercase() }
+
+            return visibleDiscovered + visibleCustom + selfApp
+        }
+
+        fun buildHiddenApps(
+            hiddenKeys: Set<String>,
+            discoveredRecords: List<CachedCatalogAppRecord>
+        ): List<HiddenAppInfo> {
+            val discoveredByKey = discoveredRecords.associateBy { it.repoKey }
+            return hiddenKeys
+                .map { it.trim().lowercase() }
+                .filter { key ->
+                    val repoPart = key.substringAfter('/', key)
+                    key.isNotEmpty() &&
+                        key != AppCatalog.selfApp.repoKey &&
+                        !AppCatalog.isSelfRepoName(repoPart)
+                }
+                .distinct()
+                .map { key ->
+                    val record = discoveredByKey[key]
+                    if (record != null) {
+                        val app = record.toCatalogApp(isManual = false)
+                        HiddenAppInfo(
+                            repoKey = key,
+                            displayName = app.displayName,
+                            fullRepoName = app.fullRepoName,
+                            catalogApp = app
+                        )
+                    } else {
+                        HiddenAppInfo(
+                            repoKey = key,
+                            displayName = key,
+                            fullRepoName = key,
+                            catalogApp = null
+                        )
+                    }
+                }
+                .sortedBy { it.displayName.lowercase() }
+        }
+
+        private fun applyLearnedPackage(
+            record: CachedCatalogAppRecord,
+            learnedPackages: Map<String, String>,
+            packageSources: Map<String, PackageNameSource> = emptyMap()
+        ): CachedCatalogAppRecord {
+            val learned = learnedPackages[record.repoKey]?.trim()?.takeIf { it.isNotBlank() }
+            if (learned != null) {
+                val src = packageSources[record.repoKey]
+                    ?: PackageNameSource.fromNameOrNull(record.packageNameSource)
+                    ?: PackageNameSource.LEARNED
+                return record.copy(packageName = learned, packageNameSource = src.name)
+            }
+            if (record.packageName.isNotBlank()) {
+                val src = packageSources[record.repoKey]
+                    ?: PackageNameSource.fromNameOrNull(record.packageNameSource)
+                    ?: PackageNameSource.LEARNED
+                return record.copy(packageNameSource = src.name)
+            }
+            val preSeeded = AppCatalog.preSeededPackageForRepo(record.githubRepo)
+            return if (!preSeeded.isNullOrBlank()) {
+                record.copy(packageName = preSeeded, packageNameSource = PackageNameSource.LEARNED.name)
+            } else {
+                record
+            }
+        }
     }
 
     private suspend fun loadCachedReleasesFor(apps: List<CatalogApp>): Map<String, ReleaseInfo> {
@@ -519,45 +674,157 @@ class PStoreRepository(
     }
 
     /**
-     * Permanently records the Android packageName extracted from a downloaded APK for a repo
-     * that did not declare one in `p-store.json` or the pre-seeded map.
+     * Resolves an app's packageName in order:
+     * 1. Learned package (already saved)
+     * 2. AppCatalog.preSeededPackageNames
+     * 3. p-store.json in repo root
+     * 4. Gradle file applicationId on default branch (app/build.gradle.kts, app/build.gradle,
+     *    android/app/build.gradle.kts, android/app/build.gradle)
+     * Stops at the first hit, caches via [learnPackageName], and never fetches Gradle files
+     * if the app already has a package name.
      */
-    suspend fun learnPackageName(app: CatalogApp, learnedPackageName: String) {
+    suspend fun detectAndCachePackageName(
+        app: CatalogApp,
+        defaultBranchHint: String? = null
+    ): DetectedPackageResult? {
+        if (app.isSelf) {
+            return DetectedPackageResult(AppCatalog.SELF_PACKAGE_NAME, PackageNameSource.LEARNED)
+        }
+        if (app.packageName.isNotBlank() && AppCatalog.isValidPackageName(app.packageName)) {
+            return DetectedPackageResult(
+                packageName = app.packageName,
+                source = app.packageNameSource ?: PackageNameSource.LEARNED
+            )
+        }
+
+        // 1. Learned package (already saved)
+        val learnedPackages = dataStore.getLearnedPackageNamesOnce()
+        val packageSources = dataStore.getPackageSourcesOnce()
+        val learned = learnedPackages[app.repoKey]?.trim()?.takeIf { AppCatalog.isValidPackageName(it) }
+        if (learned != null) {
+            val src = packageSources[app.repoKey] ?: PackageNameSource.LEARNED
+            learnPackageName(app, learned, src)
+            return DetectedPackageResult(learned, src)
+        }
+
+        // 2. AppCatalog.preSeededPackageNames
+        val preSeeded = AppCatalog.preSeededPackageForRepo(app.githubRepo)
+            ?.takeIf { AppCatalog.isValidPackageName(it) }
+        if (preSeeded != null) {
+            learnPackageName(app, preSeeded, PackageNameSource.LEARNED)
+            return DetectedPackageResult(preSeeded, PackageNameSource.LEARNED)
+        }
+
+        val token = dataStore.getGitHubTokenOnce()
+        val knownBranch = defaultBranchHint?.trim()?.takeIf { it.isNotEmpty() }
+            ?: dataStore.getCachedUserReposOnce()
+                .firstOrNull { repo ->
+                    val repoOwner = repo.owner?.login?.takeIf { it.isNotBlank() } ?: AppCatalog.GITHUB_USERNAME
+                    "$repoOwner/${repo.name}".equals(app.repoKey, ignoreCase = true)
+                }
+                ?.defaultBranch?.trim()?.takeIf { it.isNotEmpty() }
+            ?: apiClient.fetchRepoDefaultBranch(app.githubOwner, app.githubRepo, token)
+
+        val branchesToTry = if (!knownBranch.isNullOrBlank()) {
+            listOf(knownBranch)
+        } else {
+            listOf("main", "master")
+        }
+
+        // 3. p-store.json in repo root
+        for (branch in branchesToTry) {
+            val manifest = apiClient.fetchPStoreManifest(app.githubOwner, app.githubRepo, branch, token)
+            val manifestPkg = manifest?.packageName?.trim()?.takeIf { AppCatalog.isValidPackageName(it) }
+            if (manifestPkg != null) {
+                learnPackageName(app, manifestPkg, PackageNameSource.P_STORE_JSON)
+                return DetectedPackageResult(manifestPkg, PackageNameSource.P_STORE_JSON)
+            }
+        }
+
+        // 4. Gradle file applicationId on default branch
+        for (branch in branchesToTry) {
+            val gradlePkg = apiClient.detectApplicationIdFromGradle(app.githubOwner, app.githubRepo, branch, token)
+            if (gradlePkg != null) {
+                learnPackageName(app, gradlePkg, PackageNameSource.GRADLE)
+                return DetectedPackageResult(gradlePkg, PackageNameSource.GRADLE)
+            }
+        }
+
+        return null
+    }
+
+    /**
+     * Permanently records the Android packageName (and its detection source) for a repo.
+     */
+    suspend fun learnPackageName(
+        app: CatalogApp,
+        learnedPackageName: String,
+        source: PackageNameSource = PackageNameSource.LEARNED
+    ) {
         val pkg = learnedPackageName.trim()
         if (pkg.isBlank()) return
-        dataStore.saveLearnedPackageName(app.repoKey, pkg)
+        dataStore.saveLearnedPackageName(app.repoKey, pkg, source)
 
         val discovered = dataStore.getDiscoveredCatalogOnce()
         if (discovered.any { it.repoKey == app.repoKey }) {
             val updated = discovered.map { rec ->
-                if (rec.repoKey == app.repoKey) rec.copy(packageName = pkg) else rec
+                if (rec.repoKey == app.repoKey) {
+                    rec.copy(packageName = pkg, packageNameSource = source.name)
+                } else rec
             }
             dataStore.saveDiscoveredCatalog(updated)
         }
 
         val custom = dataStore.getCustomAppsOnce()
         val matchingCustom = custom.firstOrNull { it.repoKey == app.repoKey }
-        if (matchingCustom != null && matchingCustom.packageName != pkg) {
-            dataStore.addOrUpdateCustomApp(matchingCustom.copy(packageName = pkg))
+        if (matchingCustom != null && (matchingCustom.packageName != pkg || matchingCustom.packageNameSource != source.name)) {
+            dataStore.addOrUpdateCustomApp(matchingCustom.copy(packageName = pkg, packageNameSource = source.name))
         }
     }
 
     suspend fun addAppToCatalog(app: CatalogApp) {
-        dataStore.unhideRepo(app.repoKey)
         if (app.packageName.isNotBlank()) {
-            dataStore.saveLearnedPackageName(app.repoKey, app.packageName)
+            dataStore.saveLearnedPackageName(
+                repoKey = app.repoKey,
+                packageName = app.packageName,
+                source = app.packageNameSource ?: PackageNameSource.LEARNED
+            )
         }
         dataStore.addOrUpdateCustomApp(CachedCatalogAppRecord.fromCatalogApp(app))
     }
 
-    suspend fun hideApp(repoKey: String) {
+    suspend fun removeCustomApp(repoKey: String) {
         val normalized = repoKey.trim().lowercase()
-        if (normalized == AppCatalog.selfApp.repoKey) return
+        val repoPart = normalized.substringAfter('/', normalized)
+        if (normalized.isEmpty() || normalized == AppCatalog.selfApp.repoKey || AppCatalog.isSelfRepoName(repoPart)) {
+            return
+        }
+        dataStore.removeCustomApp(normalized)
+    }
+
+    suspend fun hideRepo(repoKey: String) {
+        val normalized = repoKey.trim().lowercase()
+        val repoPart = normalized.substringAfter('/', normalized)
+        if (normalized.isEmpty() || normalized == AppCatalog.selfApp.repoKey || AppCatalog.isSelfRepoName(repoPart)) {
+            return
+        }
         dataStore.hideRepo(normalized)
     }
 
-    suspend fun unhideApp(repoKey: String) {
-        dataStore.unhideRepo(repoKey)
+    suspend fun unhideRepo(repoKey: String) {
+        val normalized = repoKey.trim().lowercase()
+        if (normalized.isEmpty()) return
+        dataStore.unhideRepo(normalized)
+    }
+
+    suspend fun unhideAllRepos() {
+        dataStore.unhideAllRepos()
+    }
+
+    suspend fun isRepoHidden(repoKey: String): Boolean {
+        val normalized = repoKey.trim().lowercase()
+        if (normalized.isEmpty()) return false
+        return dataStore.getHiddenReposOnce().any { it.trim().lowercase() == normalized }
     }
 
     fun getInstalledInfo(packageName: String): InstalledPackageInfo {
@@ -704,26 +971,6 @@ class PStoreRepository(
         return apiClient.getAllReleases(app.githubOwner, app.githubRepo, token)
     }
 
-    suspend fun downloadApk(
-        app: CatalogApp,
-        release: ReleaseInfo,
-        onProgress: (Float, Long, Long) -> Unit
-    ): Result<File> {
-        val token = dataStore.getGitHubTokenOnce()
-        val downloadKey = app.packageName.ifBlank { app.repoKey }
-        return downloadManager.downloadApk(
-            packageName = downloadKey,
-            url = release.apkDownloadUrl,
-            expectedSize = release.apkSize,
-            token = token,
-            onProgress = onProgress
-        )
-    }
-
-    suspend fun readApkDetails(apkFile: File): ApkArchiveDetails? = withContext(Dispatchers.IO) {
-        installerHelper.readApkDetails(apkFile)
-    }
-
     suspend fun recordSuccessfulUpdate(app: CatalogApp, version: String) {
         dataStore.recordRecentUpdate(
             RecentUpdateRecord(
@@ -751,6 +998,16 @@ class PStoreRepository(
     suspend fun saveGitHubToken(token: String): Boolean = dataStore.saveGitHubToken(token)
     suspend fun clearGitHubToken() = dataStore.clearGitHubToken()
 
-    fun clearDownloadCache(): Long = downloadManager.clearCache()
-    fun getCacheSizeBytes(): Long = downloadManager.getCacheSizeBytes()
+    suspend fun loadInstalledDeviceApps(): List<com.example.data.installed.InstalledDeviceApp> =
+        com.example.data.installed.InstalledAppsScanner.loadInstalledApps(context)
+
+    suspend fun findGitHubReposForInstalledApp(
+        packageName: String,
+        appLabel: String
+    ): RepoLookupOutcome = InstalledAppRepoLookup(dataStore, apiClient)
+        .findGitHubRepos(packageName = packageName, appLabel = appLabel)
+
+    suspend fun cacheRelease(owner: String, repo: String, release: ReleaseInfo) {
+        dataStore.saveCachedRelease(owner, repo, release)
+    }
 }

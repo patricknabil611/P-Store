@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,10 +62,12 @@ import com.example.model.AppActionState
 import com.example.model.AppInstallStatus
 import com.example.model.AppItemUiState
 import com.example.model.ReleaseStatus
+import com.example.model.categorizeMainScreenApps
 import com.example.ui.components.AppBrandIcon
 import com.example.ui.components.AppContextMenu
 import com.example.ui.components.EmptyCatalogCard
 import com.example.ui.components.ErrorActionBox
+import com.example.ui.components.ManualAppBadge
 import com.example.ui.components.NewAppBadge
 import com.example.ui.components.RateLimitNoticeBanner
 import com.example.ui.theme.PStoreTheme
@@ -90,6 +93,7 @@ fun MidnightHomeScreen(
     onOpenDetail: (AppItemUiState) -> Unit,
     onCopyAppInfo: (AppItemUiState) -> Unit,
     onHideApp: (AppItemUiState) -> Unit,
+    onRemoveApp: (AppItemUiState) -> Unit,
     onRetryApp: (AppItemUiState) -> Unit,
     onUninstallApp: (AppItemUiState) -> Unit,
     bottomNavSpacerDp: Int = 104,
@@ -98,16 +102,11 @@ fun MidnightHomeScreen(
     val colors = PStoreTheme.colors
     val context = LocalContext.current
 
-    val launcherApps = remember(apps) { apps.filter { it.catalogApp.showInLauncher } }
+    val categorized = remember(apps) { categorizeMainScreenApps(apps) }
+    val launcherApps = remember(categorized) { categorized.launcherInstalled }
     val launcherRows = remember(launcherApps) { launcherApps.chunked(3) }
-
-    // Updates list shows all launcher apps, plus P Store ONLY when it has a newer version available
-    val updateListApps = remember(apps) {
-        apps.filter { it.catalogApp.showInLauncher || (it.catalogApp.isSelf && it.updateAvailable) }
-            .sortedByDescending { it.updateAvailable }
-    }
-    val readyUpdatesCount = remember(updateListApps) {
-        updateListApps.count { it.updateAvailable && it.latestRelease != null }
+    val readyUpdatesCount = remember(categorized) {
+        categorized.updateAvailable.count { it.latestRelease != null }
     }
 
     PullToRefreshBox(
@@ -162,113 +161,177 @@ fun MidnightHomeScreen(
                 }
             }
 
-            if (launcherApps.isEmpty() && !isRefreshing) {
+            if (categorized.isEmpty && !isRefreshing) {
                 item(key = "midnight_empty_catalog") {
                     EmptyCatalogCard()
                 }
             } else {
-                // LAUNCH section label
-                item(key = "launch_header") {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = stringResource(R.string.section_launch),
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontSize = 12.sp,
-                            letterSpacing = 1.4.sp
-                        ),
-                        color = colors.secondaryText
-                    )
-                }
+                if (launcherApps.isNotEmpty()) {
+                    // LAUNCH section label
+                    item(key = "launch_header") {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(R.string.section_launch),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                letterSpacing = 1.4.sp
+                            ),
+                            color = colors.secondaryText
+                        )
+                    }
 
-                // 3-column grid of launch tiles (116dp tall, 22dp radius)
-                items(launcherRows.size, key = { rowIndex -> "launch_row_$rowIndex" }) { rowIndex ->
-                    val rowApps = launcherRows[rowIndex]
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        rowApps.forEach { item ->
-                            MidnightLaunchTile(
-                                item = item,
-                                onTap = {
-                                    if (item.isInstalled) {
-                                        onOpenApp(item)
-                                    } else {
-                                        onInstallOrUpdate(item)
-                                    }
-                                },
-                                onOpen = { onOpenApp(item) },
-                                onUpdate = { onInstallOrUpdate(item) },
-                                onCopyInfo = { onCopyAppInfo(item) },
-                                onHide = { onHideApp(item) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        repeat(3 - rowApps.size) {
-                            Spacer(modifier = Modifier.weight(1f))
+                    // 3-column grid of launch tiles (116dp tall, 22dp radius)
+                    items(launcherRows.size, key = { rowIndex -> "launch_row_$rowIndex" }) { rowIndex ->
+                        val rowApps = launcherRows[rowIndex]
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            rowApps.forEach { item ->
+                                MidnightLaunchTile(
+                                    item = item,
+                                    onTap = { onOpenApp(item) },
+                                    onOpen = { onOpenApp(item) },
+                                    onUpdate = { onInstallOrUpdate(item) },
+                                    onCopyInfo = { onCopyAppInfo(item) },
+                                    onHide = { onHideApp(item) },
+                                    onRemove = { onRemoveApp(item) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            repeat(3 - rowApps.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 }
-            }
 
-            // UPDATES · N READY + Update all link
-            item(key = "updates_header") {
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = if (readyUpdatesCount > 0) {
-                            stringResource(R.string.section_updates_ready, readyUpdatesCount)
-                        } else {
-                            stringResource(R.string.section_updates_none)
-                        },
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontSize = 12.sp,
-                            letterSpacing = 1.3.sp
-                        ),
-                        color = colors.secondaryText
-                    )
-
-                    if (isUpdatingAll) {
-                        Text(
-                            text = stringResource(R.string.updating_progress, updatingCurrent, updatingTotal),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.accent
-                        )
-                    } else if (readyUpdatesCount > 0) {
-                        TextButton(
-                            onClick = onUpdateAll,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier
-                                .heightIn(min = 44.dp)
-                                .testTag("midnight_update_all_button")
+                // 1. UPDATE AVAILABLE
+                if (categorized.updateAvailable.isNotEmpty()) {
+                    item(key = "midnight_category_update_available_header") {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = stringResource(R.string.update_all),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.accent
+                                text = stringResource(
+                                    R.string.section_midnight_update_available,
+                                    categorized.updateAvailable.size
+                                ),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 12.sp,
+                                    letterSpacing = 1.3.sp
+                                ),
+                                color = colors.accent,
+                                modifier = Modifier.testTag("midnight_category_update_available")
                             )
+
+                            if (isUpdatingAll) {
+                                Text(
+                                    text = stringResource(R.string.updating_progress, updatingCurrent, updatingTotal),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.accent
+                                )
+                            } else if (readyUpdatesCount > 0) {
+                                TextButton(
+                                    onClick = onUpdateAll,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 44.dp)
+                                        .testTag("midnight_update_all_button")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.update_all),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.accent
+                                    )
+                                }
+                            }
                         }
                     }
-                }
-            }
 
-            // App update cards
-            items(updateListApps, key = { it.id }) { item ->
-                MidnightUpdateCard(
-                    item = item,
-                    onClick = { onOpenDetail(item) },
-                    onOpen = { onOpenApp(item) },
-                    onInstallOrUpdate = { onInstallOrUpdate(item) },
-                    onCancelDownload = { onCancelDownload(item) },
-                    onCopyInfo = { onCopyAppInfo(item) },
-                    onHide = { onHideApp(item) },
-                    onRetry = { onRetryApp(item) },
-                    onUninstall = { onUninstallApp(item) }
-                )
+                    items(categorized.updateAvailable, key = { "update_${it.id}" }) { item ->
+                        MidnightUpdateCard(
+                            item = item,
+                            onClick = { onOpenDetail(item) },
+                            onOpen = { onOpenApp(item) },
+                            onInstallOrUpdate = { onInstallOrUpdate(item) },
+                            onCancelDownload = { onCancelDownload(item) },
+                            onCopyInfo = { onCopyAppInfo(item) },
+                            onHide = { onHideApp(item) },
+                            onRemove = { onRemoveApp(item) },
+                            onRetry = { onRetryApp(item) },
+                            onUninstall = { onUninstallApp(item) }
+                        )
+                    }
+                }
+
+                // 2. INSTALLED
+                if (categorized.installed.isNotEmpty()) {
+                    item(key = "midnight_category_installed_header") {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = stringResource(R.string.section_midnight_installed, categorized.installed.size),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                letterSpacing = 1.3.sp
+                            ),
+                            color = colors.secondaryText,
+                            modifier = Modifier.testTag("midnight_category_installed")
+                        )
+                    }
+
+                    items(categorized.installed, key = { "installed_${it.id}" }) { item ->
+                        MidnightUpdateCard(
+                            item = item,
+                            onClick = { onOpenDetail(item) },
+                            onOpen = { onOpenApp(item) },
+                            onInstallOrUpdate = { onInstallOrUpdate(item) },
+                            onCancelDownload = { onCancelDownload(item) },
+                            onCopyInfo = { onCopyAppInfo(item) },
+                            onHide = { onHideApp(item) },
+                            onRemove = { onRemoveApp(item) },
+                            onRetry = { onRetryApp(item) },
+                            onUninstall = { onUninstallApp(item) }
+                        )
+                    }
+                }
+
+                // 3. NOT INSTALLED
+                if (categorized.notInstalled.isNotEmpty()) {
+                    item(key = "midnight_category_not_installed_header") {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.section_midnight_not_installed,
+                                categorized.notInstalled.size
+                            ),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                letterSpacing = 1.3.sp
+                            ),
+                            color = colors.secondaryText,
+                            modifier = Modifier.testTag("midnight_category_not_installed")
+                        )
+                    }
+
+                    items(categorized.notInstalled, key = { "not_installed_${it.id}" }) { item ->
+                        MidnightUpdateCard(
+                            item = item,
+                            onClick = { onOpenDetail(item) },
+                            onOpen = { onOpenApp(item) },
+                            onInstallOrUpdate = { onInstallOrUpdate(item) },
+                            onCancelDownload = { onCancelDownload(item) },
+                            onCopyInfo = { onCopyAppInfo(item) },
+                            onHide = { onHideApp(item) },
+                            onRemove = { onRemoveApp(item) },
+                            onRetry = { onRetryApp(item) },
+                            onUninstall = { onUninstallApp(item) }
+                        )
+                    }
+                }
             }
 
             // Last checked footer
@@ -362,6 +425,7 @@ private fun MidnightLaunchTile(
     onUpdate: () -> Unit,
     onCopyInfo: () -> Unit,
     onHide: () -> Unit,
+    onRemove: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = PStoreTheme.colors
@@ -418,6 +482,14 @@ private fun MidnightLaunchTile(
                     }
                 }
 
+                if (item.catalogApp.isManual && !item.catalogApp.isSelf) {
+                    ManualAppBadge(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(top = 6.dp, start = 6.dp)
+                    )
+                }
+
                 if (isNew) {
                     NewAppBadge(
                         modifier = Modifier
@@ -435,7 +507,8 @@ private fun MidnightLaunchTile(
             onOpen = onOpen,
             onUpdate = onUpdate,
             onCopyInfo = onCopyInfo,
-            onHide = onHide
+            onHide = onHide,
+            onRemove = onRemove
         )
     }
 }
@@ -450,6 +523,7 @@ fun MidnightUpdateCard(
     onCancelDownload: () -> Unit,
     onCopyInfo: () -> Unit,
     onHide: () -> Unit,
+    onRemove: () -> Unit,
     onRetry: () -> Unit,
     onUninstall: () -> Unit,
     showReleaseNotesPreview: Boolean = false,
@@ -508,15 +582,31 @@ fun MidnightUpdateCard(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
+                            if (item.catalogApp.isManual && !item.catalogApp.isSelf) {
+                                ManualAppBadge()
+                            }
                             if (isNew) {
                                 NewAppBadge()
                             }
                         }
                         Spacer(modifier = Modifier.height(2.dp))
+                        val statusColor = when (item.actionState) {
+                            is AppActionState.Queued,
+                            is AppActionState.Downloading,
+                            is AppActionState.Verifying,
+                            is AppActionState.WaitingForInstallConfirmation,
+                            is AppActionState.Installing,
+                            is AppActionState.CheckingUpdate -> colors.accent
+                            is AppActionState.InstalledSuccess -> colors.success
+                            is AppActionState.Error,
+                            is AppActionState.SignatureMismatch -> colors.error
+                            is AppActionState.Cancelled -> colors.secondaryText
+                            is AppActionState.Idle -> if (item.updateAvailable) colors.accent else colors.secondaryText
+                        }
                         Text(
                             text = buildMidnightStatusLine(item),
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (item.updateAvailable) colors.accent else colors.secondaryText,
+                            color = statusColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -590,7 +680,8 @@ fun MidnightUpdateCard(
             onOpen = onOpen,
             onUpdate = onInstallOrUpdate,
             onCopyInfo = onCopyInfo,
-            onHide = onHide
+            onHide = onHide,
+            onRemove = onRemove
         )
     }
 }
@@ -603,14 +694,37 @@ private fun MidnightCardActionSlot(
 ) {
     val colors = PStoreTheme.colors
     when (val action = item.actionState) {
+        is AppActionState.Queued -> {
+            Surface(
+                onClick = onCancelDownload,
+                shape = RoundedCornerShape(14.dp),
+                color = colors.segmentedTrack,
+                border = BorderStroke(1.dp, colors.cardBorder),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("midnight_cancel_queued_${item.id}")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.secondaryText,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
         is AppActionState.Downloading -> {
             val pct = (action.progress * 100).toInt().coerceIn(0, 100)
             Surface(
                 onClick = onCancelDownload,
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = Color.Transparent,
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .testTag("cancel_ring_${item.packageName}")
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -630,12 +744,55 @@ private fun MidnightCardActionSlot(
                 }
             }
         }
+        is AppActionState.WaitingForInstallConfirmation -> {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Button(
+                    onClick = onInstallOrUpdate,
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = colors.onAccent
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("midnight_tap_install_${item.id}")
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_tap_to_install),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Surface(
+                    onClick = onCancelDownload,
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.segmentedTrack,
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("midnight_cancel_confirm_${item.id}")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.cd_cancel_download),
+                            tint = colors.secondaryText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
         is AppActionState.CheckingUpdate,
         is AppActionState.Verifying,
         is AppActionState.Installing -> {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.size(44.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 CircularProgressIndicator(
                     color = colors.accent,
@@ -710,15 +867,28 @@ private fun MidnightCardActionSlot(
 
 @Composable
 private fun buildMidnightStatusLine(item: AppItemUiState): String {
-    val action = item.actionState
-    if (action is AppActionState.Downloading) {
-        val dl = Formatters.formatFileSizeAlwaysMb(action.downloadedBytes)
-        val total = Formatters.formatFileSizeAlwaysMb(action.totalBytes)
-        return stringResource(R.string.status_downloading_detail, dl, total)
+    when (val action = item.actionState) {
+        is AppActionState.Queued -> return stringResource(R.string.queue_state_queued, action.position)
+        is AppActionState.Downloading -> {
+            val pct = (action.progress * 100).toInt().coerceIn(0, 100)
+            return if (action.totalBytes > 0L) {
+                val dl = Formatters.formatFileSizeAlwaysMb(action.downloadedBytes)
+                val total = Formatters.formatFileSizeAlwaysMb(action.totalBytes)
+                "${stringResource(R.string.queue_state_downloading_pct, pct)} · $dl / $total"
+            } else {
+                stringResource(R.string.queue_state_downloading_pct, pct)
+            }
+        }
+        is AppActionState.CheckingUpdate -> return stringResource(R.string.status_checking_update)
+        is AppActionState.Verifying -> return stringResource(R.string.status_verifying)
+        is AppActionState.WaitingForInstallConfirmation -> return stringResource(R.string.queue_state_waiting_confirmation)
+        is AppActionState.Installing -> return stringResource(R.string.status_installing)
+        is AppActionState.InstalledSuccess -> return stringResource(R.string.queue_state_done)
+        is AppActionState.Error,
+        is AppActionState.SignatureMismatch -> return stringResource(R.string.queue_state_failed)
+        is AppActionState.Cancelled -> return stringResource(R.string.queue_state_cancelled)
+        is AppActionState.Idle -> Unit
     }
-    if (action is AppActionState.CheckingUpdate) return stringResource(R.string.status_checking_update)
-    if (action is AppActionState.Verifying) return stringResource(R.string.status_verifying)
-    if (action is AppActionState.Installing) return stringResource(R.string.status_installing)
 
     val release = item.latestRelease
     val installedVer = VersionComparator.cleanVersion(item.effectiveInstalledVersion)
