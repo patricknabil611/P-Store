@@ -1,0 +1,197 @@
+{
+  "store": {
+    "oneliner_en": "My own free, open-source app store. Install, update and launch all my apps in one place.",
+    "oneliner_ar": "متجر تطبيقاتي الخاص، مجاني ومفتوح المصدر. ثبّت وحدّث وشغّل كل تطبيقاتي من مكان واحد."
+  },
+  "apps": [
+    {
+      "name": "P Speed",
+      "package": "com.patricknabil.pspeed",
+      "repo": "patricknabil611/P-Speed",
+      "tagline_en": "Know your real internet speed.",
+      "tagline_ar": "اعرف سرعة إنترنتك الحقيقية.",
+      "features_en": [
+        "Accurate speed test: download, upload, ping, jitter and packet loss",
+        "Real 4G/5G and Wi-Fi signal quality, dual-SIM aware",
+        "Apps and games latency table with outage reports",
+        "Video streaming test, Wi-Fi sharing by QR, connected devices scan",
+        "Coverage map and private on-device history with CSV export"
+      ],
+      "features_ar": [
+        "اختبار سرعة دقيق: تحميل ورفع وبينج وجيتر وفقد الحزم",
+        "جودة إشارة 4G/5G والواي فاي الحقيقية مع دعم الشريحتين",
+        "جدول زمن استجابة التطبيقات والألعاب مع بلاغات الأعطال",
+        "اختبار بث الفيديو ومشاركة الواي فاي عبر QR وفحص الأجهزة المتصلة",
+        "خريطة التغطية وسجل خاص على جهازك مع تصدير CSV"
+      ]
+    },
+    {
+      "name": "P Guard",
+      "package": null,
+      "repo": "patricknabil611/P-Guard",
+      "tagline_en": "Private security scanner. Fully offline.",
+      "tagline_ar": "فاحص أمان خاص يعمل بدون إنترنت.",
+      "features_en": [
+        "100% on-device: no internet permission, nothing leaves your phone",
+        "Security score out of 100 from 9 checks",
+        "Finds new, hidden and suspicious apps and signing-certificate changes",
+        "Tracks permission changes, sensitive access and keyboards",
+        "Automatic background scans, 30-day trend, PDF reports and App Lock"
+      ],
+      "features_ar": [
+        "يعمل بالكامل على جهازك: بدون إذن إنترنت ولا شيء يغادر هاتفك",
+        "درجة أمان من 100 بناءً على 9 فحوصات",
+        "اكتشاف التطبيقات الجديدة والمخفية والمشبوهة وتغيّر شهادات التوقيع",
+        "تتبّع تغيّر الأذونات والصلاحيات الحساسة ولوحات المفاتيح",
+        "فحص تلقائي في الخلفية واتجاه 30 يومًا وتقارير PDF وقفل التطبيق"
+      ]
+    },
+    {
+      "name": "P Task",
+      "package": null,
+      "repo": "patricknabil611/P-Task",
+      "tagline_en": "Tasks and lists, synced and shared.",
+      "tagline_ar": "مهامك وقوائمك، متزامنة ومشتركة.",
+      "features_en": [
+        "Custom lists with priorities, categories, notes and due dates",
+        "Quick AI capture: speak or type a task in plain words",
+        "Reminders with custom notification sounds",
+        "Google sign-in sync and Drive shared lists with edit or view roles",
+        "Biometric list lock, home-screen widget, backup and restore"
+      ],
+      "features_ar": [
+        "قوائم مخصصة بأولويات وفئات وملاحظات ومواعيد",
+        "إضافة سريعة بالذكاء الاصطناعي: تحدّث أو اكتب المهمة بكلماتك",
+        "تذكيرات بأصوات إشعارات قابلة للاختيار",
+        "مزامنة بحساب جوجل وقوائم مشتركة عبر درايف بصلاحية تعديل أو عرض",
+        "قفل القوائم بالبصمة وودجت للشاشة الرئيسية ونسخ احتياطي واستعادة"
+      ]
+    },
+    {
+      "name": "Just Us",
+      "package": "com.justus.app",
+      "repo": "patricknabil611/Just-Us",
+      "tagline_en": "Shared lists and reminders for two.",
+      "tagline_ar": "قوائم وتذكيرات مشتركة لشخصين.",
+      "features_en": [
+        "Partner or Solo mode with shared and private lists",
+        "Notes-style editing with sub-items, drag to reorder and swipe gestures",
+        "Flexible reminders with notifications across devices",
+        "Import from Google Keep, Samsung Notes, Word and more",
+        "App Lock, WhatsApp share links, offline-first sync and in-app updater"
+      ],
+      "features_ar": [
+        "وضع الشريك أو الفردي مع قوائم مشتركة وخاصة",
+        "تحرير بأسلوب الملاحظات مع عناصر فرعية وسحب لإعادة الترتيب وإيماءات السحب",
+        "تذكيرات مرنة وإشعارات عبر الأجهزة",
+        "استيراد من Google Keep وSamsung Notes وWord وغيرها",
+        "قفل التطبيق وروابط مشاركة واتساب ومزامنة تعمل دون إنترنت ومُحدّث داخلي"
+      ]
+    },
+    {
+      "name": "P Habits",
+      "package": "com.aistudio.phabits.qvxrzt",
+      "repo": "patricknabil611/P-Habits",
+      "tagline_en": "Build habits that stick.",
+      "tagline_ar": "ابنِ عادات تدوم.",
+      "features_en": [
+        "Yes/No and count habits with flexible schedules",
+        "7-day week view and monthly heatmap calendar",
+        "Deep analytics: habit strength, streaks and a yearly heatmap",
+        "Light, Dark, AMOLED, Material You and custom cell styles",
+        "Cloud sync, daily backups and biometric lock"
+      ],
+      "features_ar": [
+        "عادات نعم/لا وعادات بعدّاد مع جداول مرنة",
+        "عرض أسبوعي من 7 أيام وتقويم شهري بخريطة حرارية",
+        "تحليلات عميقة: قوة العادة والسلاسل وخريطة حرارية سنوية",
+        "مظهر فاتح وداكن وAMOLED وMaterial You وأنماط خلايا مخصصة",
+        "مزامنة سحابية ونسخ احتياطي يومي وقفل بالبصمة"
+      ]
+    },
+    {
+      "name": "Games for M",
+      "package": "com.aistudio.ludoform.qwrtxz",
+      "repo": "patricknabil611/Games-for-M",
+      "tagline_en": "Six classic board games in one app.",
+      "tagline_ar": "ست ألعاب لوحية كلاسيكية في تطبيق واحد.",
+      "features_en": [
+        "Ludo (8 modes, Magic power-ups, 2v2 teams), Chess and Connect Four",
+        "Snakes & Ladders, Backgammon (Tawla) and Dominoes",
+        "Pass & Play, bots with difficulty levels, or online with room codes",
+        "Google sign-in or guest, profiles and a leaderboard for each game",
+        "Themes, graphics presets and 60/90/120 Hz animations"
+      ],
+      "features_ar": [
+        "لودو (8 أنماط وقوى سحرية وفرق 2 ضد 2) وشطرنج وأربعة في صف",
+        "السلم والثعبان وطاولة (Backgammon) ودومينو",
+        "اللعب على جهاز واحد أو ضد بوتات بمستويات أو أونلاين بكود غرفة",
+        "تسجيل دخول جوجل أو كضيف وملفات شخصية ولوحة متصدرين لكل لعبة",
+        "ثيمات وإعدادات جودة الرسومات وحركة بمعدل 60/90/120 هرتز"
+      ]
+    },
+    {
+      "name": "PlanSketch",
+      "package": "com.aistudio.plansketch.vktmrx",
+      "repo": "patricknabil611/PlanSketch",
+      "tagline_en": "Sketch, measure and view your space in 3D.",
+      "tagline_ar": "ارسم مساحتك وقِسها وشاهدها بثلاثي الأبعاد.",
+      "features_en": [
+        "2D plans with walls, rooms, doors, windows and furniture, plus live measurements and area",
+        "Smart snapping, full undo/redo and merging shapes",
+        "Interactive 3D view with true heights and HD capture",
+        "Custom colors and board themes",
+        "Export HD PNG or PDF, sync with Google and share with view or edit access"
+      ],
+      "features_ar": [
+        "مخططات ثنائية الأبعاد بجدران وغرف وأبواب ونوافذ وأثاث مع قياسات ومساحة فورية",
+        "محاذاة ذكية وتراجع وإعادة كاملان ودمج الأشكال",
+        "عرض ثلاثي الأبعاد تفاعلي بالارتفاعات الحقيقية والتقاط بدقة عالية",
+        "ألوان وثيمات لوحة مخصصة",
+        "تصدير PNG عالي الدقة أو PDF ومزامنة جوجل ومشاركة بصلاحية عرض أو تعديل"
+      ]
+    },
+    {
+      "name": "P Money",
+      "package": "com.aistudio.moneymap.zqpjfl",
+      "repo": "patricknabil611/P-Money",
+      "tagline_en": "Budgets, projects and loans in one place.",
+      "tagline_ar": "الميزانية والمشاريع والقروض في مكان واحد.",
+      "features_en": [
+        "Monthly overview and a multi-month grid, with Export of selected items as clean summary images",
+        "Project budgets with smart keyword grouping and original file and photo uploads",
+        "Loan cards with remaining balance and monthly payment schedules",
+        "Voice quick entry in English or Arabic and bill reminders",
+        "Google sync, biometric/PIN lock, JSON backup and Material You design"
+      ],
+      "features_ar": [
+        "نظرة شهرية وجدول متعدد الشهور، مع تصدير العناصر المختارة كصور ملخّص أنيقة",
+        "ميزانيات للمشاريع مع تجميع ذكي بالكلمات المفتاحية ورفع الملفات والصور بأصلها",
+        "بطاقات قروض بالرصيد المتبقي وجداول الأقساط الشهرية",
+        "إدخال سريع بالصوت بالعربية أو الإنجليزية وتذكيرات بالفواتير",
+        "مزامنة جوجل وقفل بالبصمة أو PIN ونسخ احتياطي JSON وتصميم Material You"
+      ]
+    },
+    {
+      "name": "Banking Doctor",
+      "package": "com.aistudio.bankingdoctor.rkvxmq",
+      "repo": "patricknabil611/Banking-Doctor",
+      "tagline_en": "Find out why your banking app won't open.",
+      "tagline_ar": "اعرف لماذا لا يفتح تطبيق البنك على هاتفك.",
+      "features_en": [
+        "12 on-device security checks, including Play Integrity, root, developer options and VPN",
+        "Flags risky apps: overlays, remote control, accessibility and sideloaded",
+        "Results ranked by severity with a most likely cause and step-by-step fixes",
+        "One-tap shortcuts to the exact Android setting, then re-checks automatically",
+        "Scan history, sanitized report export and 100% on-device privacy"
+      ],
+      "features_ar": [
+        "12 فحصًا أمنيًا على جهازك، منها Play Integrity والروت وخيارات المطور وVPN",
+        "اكتشاف التطبيقات الخطرة: العرض فوق التطبيقات والتحكم عن بُعد وإمكانية الوصول والمثبتة من خارج المتجر",
+        "نتائج مرتبة حسب الخطورة مع السبب الأرجح وخطوات الإصلاح",
+        "اختصار بنقرة لإعداد أندرويد المطلوب ثم إعادة الفحص تلقائيًا",
+        "سجل الفحوصات وتصدير تقرير منقّح وخصوصية كاملة على جهازك"
+      ]
+    }
+  ]
+}
